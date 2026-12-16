@@ -89,6 +89,7 @@ class TestListFirewallPolicies:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.get.return_value = sample_policy_response
@@ -109,6 +110,7 @@ class TestListFirewallPolicies:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.get.return_value = []
@@ -138,6 +140,7 @@ class TestListFirewallPolicies:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.get.side_effect = APIError("Connection failed")
@@ -198,6 +201,7 @@ class TestListFirewallPolicies:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.get.return_value = sample_policy_response
@@ -215,6 +219,7 @@ class TestListFirewallPolicies:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = False
             mock_client.get.return_value = sample_policy_response
@@ -273,6 +278,76 @@ class TestListFirewallPolicies:
             assert result[0]["name"] == "Block APP Traffic"
             assert result[0]["source"]["matching_target"] == MatchingTarget.APP.value
 
+    @pytest.mark.asyncio
+    async def test_list_firewall_policies_with_web_matching_target(
+        self, local_settings: Settings
+    ) -> None:
+        """Test that list_firewall_policies succeeds with matching_target='WEB'.
+
+        Bug #106: a single policy using the 'WEB' destination matching target
+        failed validation, and because the whole list is validated at once it
+        took every other policy on the site down with it.
+        """
+        from src.models.firewall_policy import MatchingTarget
+        from src.tools.firewall_policies import list_firewall_policies
+
+        policies_with_web_target = [
+            {
+                "_id": "682a0e42220317278bb0b2cb",
+                "name": "Block Web Categories",
+                "enabled": True,
+                "action": "BLOCK",
+                "predefined": False,
+                "index": 10000,
+                "protocol": "all",
+                "ip_version": "BOTH",
+                "connection_state_type": "ALL",
+                "source": {
+                    "zone_id": "682a0e42220317278bb0b2c5",
+                    "matching_target": "ANY",
+                },
+                "destination": {
+                    "zone_id": "682a0e42220317278bb0b2c5",
+                    "matching_target": "WEB",
+                },
+            },
+            {
+                "_id": "682a0e42220317278bb0b2cc",
+                "name": "Unrelated Allow Rule",
+                "enabled": True,
+                "action": "ALLOW",
+                "predefined": False,
+                "index": 10001,
+                "protocol": "all",
+                "ip_version": "BOTH",
+                "connection_state_type": "ALL",
+                "source": {
+                    "zone_id": "682a0e42220317278bb0b2c5",
+                    "matching_target": "ANY",
+                },
+                "destination": {
+                    "zone_id": "682a0e42220317278bb0b2c5",
+                    "matching_target": "ANY",
+                },
+            },
+        ]
+
+        with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
+            mock_client = AsyncMock()
+            MockClient.return_value.__aenter__.return_value = mock_client
+            mock_client.is_authenticated = True
+            mock_client._site_uuid_to_name = {"default": "default"}
+            mock_client.get.return_value = policies_with_web_target
+
+            result = await list_firewall_policies("default", local_settings)
+
+            assert isinstance(result, list)
+            # The unrelated policy must survive alongside the WEB one
+            assert len(result) == 2
+            assert result[0]["name"] == "Block Web Categories"
+            assert result[0]["destination"]["matching_target"] == MatchingTarget.WEB.value
+            assert result[1]["name"] == "Unrelated Allow Rule"
+
 
 class TestGetFirewallPolicy:
     """Tests for get_firewall_policy function."""
@@ -328,6 +403,7 @@ class TestGetFirewallPolicy:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.get.return_value = sample_policy
@@ -350,6 +426,7 @@ class TestGetFirewallPolicy:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.get.side_effect = ResourceNotFoundError("firewall_policy", "nonexistent-id")
@@ -382,6 +459,7 @@ class TestGetFirewallPolicy:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.get.return_value = sample_policy
@@ -406,6 +484,7 @@ class TestGetFirewallPolicy:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.get.return_value = wrapped_response
@@ -427,6 +506,7 @@ class TestGetFirewallPolicy:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.get.return_value = {}
@@ -442,6 +522,7 @@ class TestGetFirewallPolicy:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.get.side_effect = APIError("Connection failed")
@@ -458,6 +539,7 @@ class TestGetFirewallPolicy:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = False
             mock_client.get.return_value = sample_policy
@@ -530,6 +612,7 @@ class TestUpdateFirewallPolicy:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             # The new GET-merge-PUT flow fetches the existing policy first.
@@ -587,6 +670,7 @@ class TestUpdateFirewallPolicy:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.get.return_value = sample_existing_policy
@@ -614,6 +698,7 @@ class TestUpdateFirewallPolicy:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.put.side_effect = ResourceNotFoundError("firewall_policy", "nonexistent-id")
@@ -660,6 +745,7 @@ class TestUpdateFirewallPolicy:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.get.return_value = sample_existing_policy
@@ -699,6 +785,7 @@ class TestUpdateFirewallPolicy:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.get.return_value = sample_existing_policy
@@ -734,6 +821,7 @@ class TestUpdateFirewallPolicy:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.get.return_value = sample_existing_policy
@@ -765,6 +853,7 @@ class TestUpdateFirewallPolicy:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.get.return_value = system_policy
@@ -910,6 +999,7 @@ class TestDeleteFirewallPolicy:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.get.return_value = sample_policy
@@ -953,6 +1043,7 @@ class TestDeleteFirewallPolicy:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.get.return_value = sample_policy
@@ -979,6 +1070,7 @@ class TestDeleteFirewallPolicy:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.get.side_effect = ResourceNotFoundError("firewall_policy", "nonexistent-id")
@@ -1019,6 +1111,7 @@ class TestDeleteFirewallPolicy:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.get.return_value = predefined_policy
@@ -1045,6 +1138,7 @@ class TestDeleteFirewallPolicy:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.get.return_value = sample_policy
@@ -1073,6 +1167,7 @@ class TestDeleteFirewallPolicy:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = False
             mock_client.get.return_value = sample_policy
@@ -1139,6 +1234,7 @@ class TestCreateFirewallPolicy:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.post.return_value = sample_created_policy
@@ -1182,6 +1278,7 @@ class TestCreateFirewallPolicy:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
 
             result = await create_firewall_policy(
@@ -1199,6 +1296,128 @@ class TestCreateFirewallPolicy:
             mock_client.post.assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_create_firewall_policy_omits_create_allow_respond_by_default(
+        self, local_settings: Settings
+    ) -> None:
+        """An unspecified create_allow_respond must not reach the API.
+
+        Regression (issue #283): the tool defaulted the field to true, and
+        the API rejects a paired RESPOND rule for some zone pairs ("Firewall
+        policy create respond traffic not allowed") — a custom zone to the
+        Gateway zone. Leaving the field out lets the controller decide.
+        """
+        from src.tools.firewall_policies import create_firewall_policy
+
+        with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
+            mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
+            MockClient.return_value.__aenter__.return_value = mock_client
+            mock_client.is_authenticated = True
+            mock_client.post.return_value = {
+                "_id": "new-id",
+                "name": "Test",
+                "action": "ALLOW",
+                "source": {"zone_id": "zone-internal", "matching_target": "ANY"},
+                "destination": {"zone_id": "zone-gateway", "matching_target": "ANY"},
+            }
+
+            await create_firewall_policy(
+                name="Test",
+                action="ALLOW",
+                site_id="default",
+                settings=local_settings,
+                confirm=True,
+            )
+
+            body = mock_client.post.call_args.kwargs["json_data"]
+            assert "create_allow_respond" not in body
+
+    @pytest.mark.asyncio
+    async def test_create_firewall_policy_dry_run_omits_create_allow_respond(
+        self, local_settings: Settings
+    ) -> None:
+        """The dry-run preview shows the payload that would be sent."""
+        from src.tools.firewall_policies import create_firewall_policy
+
+        with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
+            mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
+            MockClient.return_value.__aenter__.return_value = mock_client
+
+            result = await create_firewall_policy(
+                name="Test",
+                action="ALLOW",
+                site_id="default",
+                settings=local_settings,
+                dry_run=True,
+            )
+
+            assert "create_allow_respond" not in result["policy"]
+
+    @pytest.mark.asyncio
+    async def test_create_firewall_policy_sends_explicit_create_allow_respond(
+        self, local_settings: Settings
+    ) -> None:
+        """An explicit value is still sent, true or false."""
+        from src.tools.firewall_policies import create_firewall_policy
+
+        with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
+            mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
+            MockClient.return_value.__aenter__.return_value = mock_client
+            mock_client.is_authenticated = True
+            mock_client.post.return_value = {
+                "_id": "new-id",
+                "name": "Test",
+                "action": "ALLOW",
+                "source": {"zone_id": "zone-internal", "matching_target": "ANY"},
+                "destination": {"zone_id": "zone-gateway", "matching_target": "ANY"},
+            }
+
+            await create_firewall_policy(
+                name="Test",
+                action="ALLOW",
+                site_id="default",
+                settings=local_settings,
+                confirm=True,
+                create_allow_respond=True,
+            )
+
+            body = mock_client.post.call_args.kwargs["json_data"]
+            assert body["create_allow_respond"] is True
+
+    @pytest.mark.asyncio
+    async def test_create_firewall_policy_block_sends_create_allow_respond_false(
+        self, local_settings: Settings
+    ) -> None:
+        """BLOCK rules carry the field explicitly false; the API rejects it true."""
+        from src.tools.firewall_policies import create_firewall_policy
+
+        with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
+            mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
+            MockClient.return_value.__aenter__.return_value = mock_client
+            mock_client.is_authenticated = True
+            mock_client.post.return_value = {
+                "_id": "new-id",
+                "name": "Test",
+                "action": "ALLOW",
+                "source": {"zone_id": "zone-internal", "matching_target": "ANY"},
+                "destination": {"zone_id": "zone-gateway", "matching_target": "ANY"},
+            }
+
+            await create_firewall_policy(
+                name="Test",
+                action="BLOCK",
+                site_id="default",
+                settings=local_settings,
+                confirm=True,
+            )
+
+            body = mock_client.post.call_args.kwargs["json_data"]
+            assert body["create_allow_respond"] is False
+
+    @pytest.mark.asyncio
     async def test_create_firewall_policy_api_error(self, local_settings: Settings) -> None:
         """Test error handling when API returns an error."""
         from src.tools.firewall_policies import create_firewall_policy
@@ -1206,6 +1425,7 @@ class TestCreateFirewallPolicy:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.post.side_effect = APIError("Connection failed")
@@ -1246,6 +1466,7 @@ class TestCreateFirewallPolicy:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.post.return_value = sample_created_policy
@@ -1279,6 +1500,7 @@ class TestCreateFirewallPolicy:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.post.return_value = sample_created_policy
@@ -1323,6 +1545,7 @@ class TestCreateFirewallPolicy:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.post.return_value = sample_created_policy
@@ -1355,6 +1578,7 @@ class TestCreateFirewallPolicy:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             # Make refresh return an empty list too, so no new mappings appear.
@@ -1412,6 +1636,7 @@ class TestCreateFirewallPolicy:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.post.return_value = allow_policy
@@ -1438,6 +1663,7 @@ class TestCreateFirewallPolicy:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = False
             mock_client.post.return_value = sample_created_policy
@@ -1493,6 +1719,7 @@ class TestListFirewallZonesV2:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.get.return_value = raw_zones
@@ -1515,19 +1742,35 @@ class TestListFirewallZonesV2:
             assert called_endpoint.endswith("/firewall/zone")
 
     @pytest.mark.asyncio
-    async def test_list_firewall_zones_v2_handles_none_data(self, local_settings: Settings) -> None:
-        """UniFiClient can return ``{"data": None}`` for empty responses;
-        the tool must not raise ``TypeError: 'NoneType' is not iterable``."""
+    async def test_list_firewall_zones_v2_empty_means_zbf_unconfigured(
+        self, local_settings: Settings
+    ) -> None:
+        """An empty zone list raises a clear error instead of returning [].
+
+        A ZBF-enabled controller always reports its built-in zones, so empty
+        means the feature is off — the condition the integration zones route
+        reports as api.firewall.zone-based-firewall-not-configured. Returning
+        [] made "feature disabled" indistinguishable from "no zones exist".
+        ``{"data": None}`` (how UniFiClient surfaces an empty reply) must
+        take this path too, not raise TypeError.
+        """
         from src.tools.firewall_policies import list_firewall_zones_v2
+        from src.utils.exceptions import APIError
 
-        with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
-            mock_client = AsyncMock()
-            MockClient.return_value.__aenter__.return_value = mock_client
-            mock_client.is_authenticated = True
-            mock_client.get.return_value = {"data": None}
+        for empty_response in ({"data": None}, {"data": []}, []):
+            with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
+                mock_client = AsyncMock()
+                mock_client._site_uuid_to_name = {}
+                MockClient.return_value.__aenter__.return_value = mock_client
+                mock_client.is_authenticated = True
+                mock_client.get.return_value = empty_response
 
-            result = await list_firewall_zones_v2("default", local_settings)
-            assert result == []
+                with pytest.raises(APIError, match="Zone-Based Firewall") as excinfo:
+                    await list_firewall_zones_v2("default", local_settings)
+                # The message must keep pointing users at the legacy tools
+                # and speak in site scope, not controller scope.
+                assert "list_firewall_rules" in str(excinfo.value)
+                assert "site" in str(excinfo.value)
 
 
 class TestCreateFirewallPolicyConfirmCoercion:
@@ -1563,6 +1806,7 @@ class TestCreateFirewallPolicyConfirmCoercion:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.post.return_value = {
@@ -1639,6 +1883,7 @@ class TestCreateFirewallPolicyPortMatching:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.post.return_value = created_policy
@@ -1675,6 +1920,7 @@ class TestCreateFirewallPolicyPortMatching:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.post.return_value = created_policy
@@ -1707,6 +1953,7 @@ class TestCreateFirewallPolicyPortMatching:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.post.return_value = created_policy
@@ -1740,6 +1987,7 @@ class TestCreateFirewallPolicyPortMatching:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
 
@@ -1769,6 +2017,7 @@ class TestCreateFirewallPolicyPortMatching:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.post.return_value = created_policy
@@ -1800,6 +2049,7 @@ class TestCreateFirewallPolicyPortMatching:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
 
@@ -1827,6 +2077,7 @@ class TestCreateFirewallPolicyPortMatching:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
 
@@ -1889,6 +2140,7 @@ class TestUpdateFirewallPolicyPortMatching:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.get.return_value = existing_policy
@@ -1919,6 +2171,7 @@ class TestUpdateFirewallPolicyPortMatching:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.get.return_value = existing_policy
@@ -1945,6 +2198,7 @@ class TestUpdateFirewallPolicyPortMatching:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.get.return_value = existing_policy
@@ -1972,6 +2226,7 @@ class TestUpdateFirewallPolicyPortMatching:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.get.return_value = existing_policy
@@ -1997,6 +2252,7 @@ class TestUpdateFirewallPolicyPortMatching:
 
         with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
             mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
             MockClient.return_value.__aenter__.return_value = mock_client
             mock_client.is_authenticated = True
             mock_client.get.return_value = existing_policy
@@ -2010,3 +2266,706 @@ class TestUpdateFirewallPolicyPortMatching:
                     destination_port_group_id="pg-1",
                     confirm=True,
                 )
+
+
+class TestUpdateFirewallPolicyNewFields:
+    """Tests for the 6 new parameters added to update_firewall_policy."""
+
+    @pytest.fixture
+    def local_settings(self, monkeypatch: pytest.MonkeyPatch) -> Settings:
+        """Create settings for local API access."""
+        monkeypatch.setenv("UNIFI_API_KEY", "test-api-key")
+        monkeypatch.setenv("UNIFI_API_TYPE", "local")
+        monkeypatch.setenv("UNIFI_LOCAL_HOST", "192.168.2.1")
+        return Settings()
+
+    @pytest.fixture
+    def sample_existing_policy(self) -> dict:
+        """Existing policy as returned by GET before update."""
+        return {
+            "_id": "682a0e42220317278bb0b2cb",
+            "name": "Test Policy",
+            "enabled": True,
+            "action": "ALLOW",
+            "predefined": False,
+            "index": 10000,
+            "protocol": "all",
+            "ip_version": "BOTH",
+            "connection_state_type": "ALL",
+            "connection_states": [],
+            "schedule": {"mode": "ALWAYS"},
+            "source": {"zone_id": "zone-src", "matching_target": "ANY"},
+            "destination": {"zone_id": "zone-dst", "matching_target": "ANY"},
+        }
+
+    @pytest.fixture
+    def sample_updated_policy(self, sample_existing_policy: dict) -> dict:
+        """Sample updated policy response."""
+        return dict(sample_existing_policy)
+
+    @pytest.mark.asyncio
+    async def test_update_icmp_typename(
+        self, local_settings: Settings, sample_existing_policy: dict, sample_updated_policy: dict
+    ) -> None:
+        """icmp_typename flows into the PUT body."""
+        from src.tools.firewall_policies import update_firewall_policy
+
+        with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
+            mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
+            MockClient.return_value.__aenter__.return_value = mock_client
+            mock_client.is_authenticated = True
+            mock_client.get.return_value = sample_existing_policy
+            mock_client.put.return_value = sample_updated_policy
+
+            await update_firewall_policy(
+                policy_id="682a0e42220317278bb0b2cb",
+                site_id="default",
+                settings=local_settings,
+                icmp_typename="echo",
+                confirm=True,
+            )
+
+            put_body = mock_client.put.call_args[1]["json_data"]
+            assert put_body["icmp_typename"] == "echo"
+
+    @pytest.mark.asyncio
+    async def test_update_icmp_v6_typename(
+        self, local_settings: Settings, sample_existing_policy: dict, sample_updated_policy: dict
+    ) -> None:
+        """icmp_v6_typename flows into the PUT body."""
+        from src.tools.firewall_policies import update_firewall_policy
+
+        with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
+            mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
+            MockClient.return_value.__aenter__.return_value = mock_client
+            mock_client.is_authenticated = True
+            mock_client.get.return_value = sample_existing_policy
+            mock_client.put.return_value = sample_updated_policy
+
+            await update_firewall_policy(
+                policy_id="682a0e42220317278bb0b2cb",
+                site_id="default",
+                settings=local_settings,
+                icmp_v6_typename="echo-request",
+                confirm=True,
+            )
+
+            put_body = mock_client.put.call_args[1]["json_data"]
+            assert put_body["icmp_v6_typename"] == "echo-request"
+
+    @pytest.mark.asyncio
+    async def test_update_match_ip_sec(
+        self, local_settings: Settings, sample_existing_policy: dict, sample_updated_policy: dict
+    ) -> None:
+        """match_ip_sec=True flows into the PUT body."""
+        from src.tools.firewall_policies import update_firewall_policy
+
+        with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
+            mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
+            MockClient.return_value.__aenter__.return_value = mock_client
+            mock_client.is_authenticated = True
+            mock_client.get.return_value = sample_existing_policy
+            mock_client.put.return_value = sample_updated_policy
+
+            await update_firewall_policy(
+                policy_id="682a0e42220317278bb0b2cb",
+                site_id="default",
+                settings=local_settings,
+                match_ip_sec=True,
+                confirm=True,
+            )
+
+            put_body = mock_client.put.call_args[1]["json_data"]
+            assert put_body["match_ip_sec"] is True
+
+    @pytest.mark.asyncio
+    async def test_update_match_opposite_protocol(
+        self, local_settings: Settings, sample_existing_policy: dict, sample_updated_policy: dict
+    ) -> None:
+        """match_opposite_protocol=True flows into the PUT body."""
+        from src.tools.firewall_policies import update_firewall_policy
+
+        with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
+            mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
+            MockClient.return_value.__aenter__.return_value = mock_client
+            mock_client.is_authenticated = True
+            mock_client.get.return_value = sample_existing_policy
+            mock_client.put.return_value = sample_updated_policy
+
+            await update_firewall_policy(
+                policy_id="682a0e42220317278bb0b2cb",
+                site_id="default",
+                settings=local_settings,
+                match_opposite_protocol=True,
+                confirm=True,
+            )
+
+            put_body = mock_client.put.call_args[1]["json_data"]
+            assert put_body["match_opposite_protocol"] is True
+
+    @pytest.mark.asyncio
+    async def test_update_connection_state_type_all(
+        self, local_settings: Settings, sample_existing_policy: dict, sample_updated_policy: dict
+    ) -> None:
+        """connection_state_type='ALL' is uppercased and placed in PUT body."""
+        from src.tools.firewall_policies import update_firewall_policy
+
+        with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
+            mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
+            MockClient.return_value.__aenter__.return_value = mock_client
+            mock_client.is_authenticated = True
+            mock_client.get.return_value = sample_existing_policy
+            mock_client.put.return_value = sample_updated_policy
+
+            await update_firewall_policy(
+                policy_id="682a0e42220317278bb0b2cb",
+                site_id="default",
+                settings=local_settings,
+                connection_state_type="all",
+                confirm=True,
+            )
+
+            put_body = mock_client.put.call_args[1]["json_data"]
+            assert put_body["connection_state_type"] == "ALL"
+            assert put_body["connection_states"] == []
+
+    @pytest.mark.asyncio
+    async def test_update_connection_state_type_custom(
+        self, local_settings: Settings, sample_existing_policy: dict, sample_updated_policy: dict
+    ) -> None:
+        """connection_state_type=CUSTOM with states flows into PUT body."""
+        from src.tools.firewall_policies import update_firewall_policy
+
+        with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
+            mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
+            MockClient.return_value.__aenter__.return_value = mock_client
+            mock_client.is_authenticated = True
+            mock_client.get.return_value = sample_existing_policy
+            mock_client.put.return_value = sample_updated_policy
+
+            await update_firewall_policy(
+                policy_id="682a0e42220317278bb0b2cb",
+                site_id="default",
+                settings=local_settings,
+                connection_state_type="CUSTOM",
+                connection_states=["NEW", "ESTABLISHED"],
+                confirm=True,
+            )
+
+            put_body = mock_client.put.call_args[1]["json_data"]
+            assert put_body["connection_state_type"] == "CUSTOM"
+            assert put_body["connection_states"] == ["NEW", "ESTABLISHED"]
+
+    @pytest.mark.asyncio
+    async def test_update_connection_state_type_custom_without_states_raises(
+        self, local_settings: Settings
+    ) -> None:
+        """CUSTOM type without connection_states raises ValueError."""
+        from src.tools.firewall_policies import update_firewall_policy
+
+        with pytest.raises(ValueError, match="connection_states must be non-empty"):
+            await update_firewall_policy(
+                policy_id="682a0e42220317278bb0b2cb",
+                site_id="default",
+                settings=local_settings,
+                connection_state_type="CUSTOM",
+                confirm=True,
+            )
+
+    @pytest.mark.asyncio
+    async def test_update_connection_states_without_type_raises(
+        self, local_settings: Settings
+    ) -> None:
+        """Providing connection_states without connection_state_type raises ValueError."""
+        from src.tools.firewall_policies import update_firewall_policy
+
+        with pytest.raises(ValueError, match="connection_state_type='CUSTOM' is required"):
+            await update_firewall_policy(
+                policy_id="682a0e42220317278bb0b2cb",
+                site_id="default",
+                settings=local_settings,
+                connection_states=["NEW"],
+                confirm=True,
+            )
+
+
+class TestCreateFirewallPolicyNewFields:
+    """Tests for the 6 new parameters added to create_firewall_policy."""
+
+    @pytest.fixture
+    def local_settings(self, monkeypatch: pytest.MonkeyPatch) -> Settings:
+        """Create settings for local API access."""
+        monkeypatch.setenv("UNIFI_API_KEY", "test-api-key")
+        monkeypatch.setenv("UNIFI_API_TYPE", "local")
+        monkeypatch.setenv("UNIFI_LOCAL_HOST", "192.168.2.1")
+        return Settings()
+
+    @pytest.fixture
+    def sample_created_policy(self) -> dict:
+        """Sample created policy API response."""
+        return {
+            "_id": "new-policy-id",
+            "name": "Test Policy",
+            "enabled": True,
+            "action": "ALLOW",
+            "predefined": False,
+            "protocol": "all",
+            "ip_version": "BOTH",
+            "connection_state_type": "ALL",
+            "source": {"zone_id": "zone-src", "matching_target": "ANY"},
+            "destination": {"zone_id": "zone-dst", "matching_target": "ANY"},
+        }
+
+    @pytest.mark.asyncio
+    async def test_create_with_icmp_typename(
+        self, local_settings: Settings, sample_created_policy: dict
+    ) -> None:
+        """icmp_typename flows into the POST body."""
+        from src.tools.firewall_policies import create_firewall_policy
+
+        with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
+            mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
+            MockClient.return_value.__aenter__.return_value = mock_client
+            mock_client.is_authenticated = True
+            mock_client.post.return_value = sample_created_policy
+
+            await create_firewall_policy(
+                name="Test Policy",
+                action="ALLOW",
+                site_id="default",
+                settings=local_settings,
+                icmp_typename="echo",
+                confirm=True,
+            )
+
+            post_body = mock_client.post.call_args[1]["json_data"]
+            assert post_body["icmp_typename"] == "echo"
+
+    @pytest.mark.asyncio
+    async def test_create_with_connection_state_type_custom(
+        self, local_settings: Settings, sample_created_policy: dict
+    ) -> None:
+        """connection_state_type=CUSTOM with states flows into the POST body."""
+        from src.tools.firewall_policies import create_firewall_policy
+
+        with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
+            mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
+            MockClient.return_value.__aenter__.return_value = mock_client
+            mock_client.is_authenticated = True
+            mock_client.post.return_value = sample_created_policy
+
+            await create_firewall_policy(
+                name="Test Policy",
+                action="ALLOW",
+                site_id="default",
+                settings=local_settings,
+                connection_state_type="CUSTOM",
+                connection_states=["NEW", "ESTABLISHED"],
+                confirm=True,
+            )
+
+            post_body = mock_client.post.call_args[1]["json_data"]
+            assert post_body["connection_state_type"] == "CUSTOM"
+            assert post_body["connection_states"] == ["NEW", "ESTABLISHED"]
+
+    @pytest.mark.asyncio
+    async def test_create_connection_state_type_custom_without_states_raises(
+        self, local_settings: Settings
+    ) -> None:
+        """CUSTOM type without connection_states raises ValueError."""
+        from src.tools.firewall_policies import create_firewall_policy
+
+        with pytest.raises(ValueError, match="connection_states must be non-empty"):
+            await create_firewall_policy(
+                name="Test Policy",
+                action="ALLOW",
+                site_id="default",
+                settings=local_settings,
+                connection_state_type="CUSTOM",
+                confirm=True,
+            )
+
+
+class TestGetZonePolicyMatrix:
+    """Tests for get_zone_policy_matrix function."""
+
+    @pytest.fixture
+    def local_settings(self, monkeypatch: pytest.MonkeyPatch) -> Settings:
+        monkeypatch.setenv("UNIFI_API_KEY", "test-api-key")
+        monkeypatch.setenv("UNIFI_API_TYPE", "local")
+        monkeypatch.setenv("UNIFI_LOCAL_HOST", "192.168.2.1")
+        return Settings()
+
+    @pytest.fixture
+    def cloud_settings(self, monkeypatch: pytest.MonkeyPatch) -> Settings:
+        monkeypatch.setenv("UNIFI_API_KEY", "test-api-key")
+        monkeypatch.setenv("UNIFI_API_TYPE", "cloud-ea")
+        monkeypatch.delenv("UNIFI_LOCAL_HOST", raising=False)
+        return Settings()
+
+    @pytest.fixture
+    def sample_zones_response(self) -> dict:
+        return {
+            "totalCount": 3,
+            "count": 3,
+            "data": [
+                {"id": "uuid-iot", "name": "IoT", "networkIds": ["net-1"]},
+                {"id": "uuid-lan", "name": "LAN", "networkIds": ["net-2"]},
+                {"id": "uuid-ext", "name": "External", "networkIds": []},
+            ],
+        }
+
+    @pytest.fixture
+    def sample_policies(self) -> list[dict]:
+        return [
+            {
+                "_id": "policy-1",
+                "name": "Block IoT to LAN",
+                "action": "BLOCK",
+                "enabled": True,
+                "predefined": False,
+                "source": {"zone_id": "oid-iot", "matching_target": "ANY"},
+                "destination": {"zone_id": "oid-lan", "matching_target": "ANY"},
+            },
+            {
+                "_id": "policy-2",
+                "name": "Allow LAN to IoT",
+                "action": "ALLOW",
+                "enabled": True,
+                "predefined": False,
+                "source": {"zone_id": "oid-lan", "matching_target": "ANY"},
+                "destination": {"zone_id": "oid-iot", "matching_target": "ANY"},
+            },
+            {
+                "_id": "policy-3",
+                "name": "Block IoT to LAN (predefined)",
+                "action": "BLOCK",
+                "enabled": True,
+                "predefined": True,
+                "source": {"zone_id": "oid-iot", "matching_target": "ANY"},
+                "destination": {"zone_id": "oid-lan", "matching_target": "ANY"},
+            },
+        ]
+
+    @pytest.mark.asyncio
+    async def test_get_zone_policy_matrix_success(
+        self,
+        local_settings: Settings,
+        sample_zones_response: dict,
+        sample_policies: list[dict],
+    ) -> None:
+        """Test matrix returns zones, matrix, and summary."""
+        from src.tools.firewall_policies import get_zone_policy_matrix
+
+        with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
+            mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
+            MockClient.return_value.__aenter__.return_value = mock_client
+            mock_client.is_authenticated = True
+            mock_client.resolve_site_id = AsyncMock(return_value="resolved-site-id")
+            mock_client.get.side_effect = [sample_zones_response, sample_policies]
+
+            result = await get_zone_policy_matrix("default", local_settings)
+
+            assert "matrix" in result
+            assert "zones" in result
+            assert "summary" in result
+            # Both zones and policies endpoints must be fetched
+            assert mock_client.get.call_count == 2
+
+    @pytest.mark.asyncio
+    async def test_get_zone_policy_matrix_fetches_both_endpoints(
+        self,
+        local_settings: Settings,
+        sample_zones_response: dict,
+        sample_policies: list[dict],
+    ) -> None:
+        """Zones and policies are fetched via asyncio.gather (both calls fire)."""
+        from src.tools.firewall_policies import get_zone_policy_matrix
+
+        with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
+            mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
+            MockClient.return_value.__aenter__.return_value = mock_client
+            mock_client.is_authenticated = True
+            mock_client.resolve_site_id = AsyncMock(return_value="resolved-site-id")
+            mock_client.get.side_effect = [sample_zones_response, sample_policies]
+
+            await get_zone_policy_matrix("default", local_settings)
+
+            assert mock_client.get.call_count == 2
+            call_urls = [str(c.args[0]) for c in mock_client.get.call_args_list]
+            assert any("zones" in url for url in call_urls), "zones endpoint must be called"
+            assert any(
+                "firewall-policies" in url for url in call_urls
+            ), "policies endpoint must be called"
+
+    @pytest.mark.asyncio
+    async def test_get_zone_policy_matrix_groups_by_zone_pair(
+        self,
+        local_settings: Settings,
+        sample_zones_response: dict,
+        sample_policies: list[dict],
+    ) -> None:
+        """Test policies are grouped by source/destination zone pair."""
+        from src.tools.firewall_policies import get_zone_policy_matrix
+
+        with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
+            mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
+            MockClient.return_value.__aenter__.return_value = mock_client
+            mock_client.is_authenticated = True
+            mock_client.resolve_site_id = AsyncMock(return_value="resolved-site-id")
+            mock_client.get.side_effect = [sample_zones_response, sample_policies]
+
+            result = await get_zone_policy_matrix("default", local_settings)
+
+            matrix = result["matrix"]
+            assert len(matrix) == 2
+            iot_to_lan = next(
+                (
+                    p
+                    for p in matrix
+                    if p["source_zone_id"] == "oid-iot" and p["destination_zone_id"] == "oid-lan"
+                ),
+                None,
+            )
+            assert iot_to_lan is not None
+            assert iot_to_lan["policy_count"] == 2
+
+    @pytest.mark.asyncio
+    async def test_get_zone_policy_matrix_summary_counts(
+        self,
+        local_settings: Settings,
+        sample_zones_response: dict,
+        sample_policies: list[dict],
+    ) -> None:
+        """Test summary counts are correct."""
+        from src.tools.firewall_policies import get_zone_policy_matrix
+
+        with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
+            mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
+            MockClient.return_value.__aenter__.return_value = mock_client
+            mock_client.is_authenticated = True
+            mock_client.resolve_site_id = AsyncMock(return_value="resolved-site-id")
+            mock_client.get.side_effect = [sample_zones_response, sample_policies]
+
+            result = await get_zone_policy_matrix("default", local_settings)
+
+            summary = result["summary"]
+            assert summary["total_policies"] == 3
+            assert summary["zone_pairs_with_policies"] == 2
+            assert summary["total_zones"] == 3
+
+    @pytest.mark.asyncio
+    async def test_get_zone_policy_matrix_policy_fields(
+        self,
+        local_settings: Settings,
+        sample_zones_response: dict,
+        sample_policies: list[dict],
+    ) -> None:
+        """Test that policy summaries include required fields."""
+        from src.tools.firewall_policies import get_zone_policy_matrix
+
+        with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
+            mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
+            MockClient.return_value.__aenter__.return_value = mock_client
+            mock_client.is_authenticated = True
+            mock_client.resolve_site_id = AsyncMock(return_value="resolved-site-id")
+            mock_client.get.side_effect = [sample_zones_response, sample_policies]
+
+            result = await get_zone_policy_matrix("default", local_settings)
+
+            policy_summary = result["matrix"][0]["policies"][0]
+            for field in ["id", "name", "action", "enabled", "predefined"]:
+                assert field in policy_summary
+
+    @pytest.mark.asyncio
+    async def test_get_zone_policy_matrix_empty_policies(
+        self,
+        local_settings: Settings,
+        sample_zones_response: dict,
+    ) -> None:
+        """Test empty policies returns empty matrix."""
+        from src.tools.firewall_policies import get_zone_policy_matrix
+
+        with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
+            mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
+            MockClient.return_value.__aenter__.return_value = mock_client
+            mock_client.is_authenticated = True
+            mock_client.resolve_site_id = AsyncMock(return_value="resolved-site-id")
+            mock_client.get.side_effect = [sample_zones_response, []]
+
+            result = await get_zone_policy_matrix("default", local_settings)
+
+            assert result["matrix"] == []
+            assert result["summary"]["total_policies"] == 0
+            assert result["summary"]["zone_pairs_with_policies"] == 0
+
+    @pytest.mark.asyncio
+    async def test_get_zone_policy_matrix_zones_included(
+        self,
+        local_settings: Settings,
+        sample_zones_response: dict,
+        sample_policies: list[dict],
+    ) -> None:
+        """Test zones list is included with name and id."""
+        from src.tools.firewall_policies import get_zone_policy_matrix
+
+        with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
+            mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
+            MockClient.return_value.__aenter__.return_value = mock_client
+            mock_client.is_authenticated = True
+            mock_client.resolve_site_id = AsyncMock(return_value="resolved-site-id")
+            mock_client.get.side_effect = [sample_zones_response, sample_policies]
+
+            result = await get_zone_policy_matrix("default", local_settings)
+
+            zones = result["zones"]
+            assert len(zones) == 3
+            assert zones[0]["name"] == "IoT"
+            assert "id" in zones[0]
+
+    @pytest.mark.asyncio
+    async def test_get_zone_policy_matrix_cloud_api_raises(self, cloud_settings: Settings) -> None:
+        """Test cloud API raises NotImplementedError."""
+        from src.tools.firewall_policies import get_zone_policy_matrix
+
+        with pytest.raises(NotImplementedError):
+            await get_zone_policy_matrix("default", cloud_settings)
+
+
+class TestPortParameterSchema:
+    """Port parameters must reach MCP clients as a plain string type.
+
+    ``str | None`` renders as ``anyOf: [string, null]``. Some MCP clients
+    drop the ``anyOf`` and send ``53`` as a JSON number, which the string
+    field then rejects. A plain ``str`` with an empty default keeps the
+    type visible, and an empty string still means "not set".
+    """
+
+    @pytest.fixture
+    def local_settings(self, monkeypatch: pytest.MonkeyPatch) -> Settings:
+        monkeypatch.setenv("UNIFI_API_KEY", "test-api-key")
+        monkeypatch.setenv("UNIFI_API_TYPE", "local")
+        monkeypatch.setenv("UNIFI_LOCAL_HOST", "192.168.2.1")
+        return Settings()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tool_name", ["create_firewall_policy", "update_firewall_policy"])
+    @pytest.mark.parametrize("param", ["source_port", "destination_port"])
+    async def test_port_schema_is_plain_string(
+        self, local_settings: Settings, tool_name: str, param: str
+    ) -> None:
+        from fastmcp import Client, FastMCP
+
+        from src.tool_registry import register_module_tools
+        from src.tools import firewall_policies as module
+
+        mcp = FastMCP("port-schema-test")
+        register_module_tools(mcp, module, local_settings, include=[tool_name])
+        async with Client(mcp) as client:
+            tools = {t.name: t for t in await client.list_tools()}
+
+        prop = tools[tool_name].inputSchema["properties"][param]
+        assert prop.get("type") == "string"
+        assert "anyOf" not in prop
+        assert prop.get("default") == ""
+
+    def test_normalize_port_none_and_value(self) -> None:
+        from src.tools.firewall_policies import _normalize_port
+
+        assert _normalize_port(None) is None
+        assert _normalize_port("53") == "53"
+        assert _normalize_port("") is None
+
+    @pytest.mark.asyncio
+    async def test_empty_port_means_not_set(self, local_settings: Settings) -> None:
+        from src.tools.firewall_policies import _zone_cache, create_firewall_policy
+
+        _zone_cache["default"] = {"z1": "z1", "z2": "z2"}
+        with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
+            mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
+            MockClient.return_value.__aenter__.return_value = mock_client
+            mock_client.is_authenticated = True
+            mock_client.post.return_value = {
+                "_id": "p1",
+                "name": "Any",
+                "action": "ALLOW",
+                "enabled": True,
+                "protocol": "all",
+                "schedule": {"mode": "ALWAYS"},
+                "source": {"zone_id": "z1", "matching_target": "ANY"},
+                "destination": {"zone_id": "z2", "matching_target": "ANY"},
+            }
+            try:
+                await create_firewall_policy(
+                    name="Any",
+                    action="ALLOW",
+                    site_id="default",
+                    settings=local_settings,
+                    source_zone_id="z1",
+                    destination_zone_id="z2",
+                    source_port="",
+                    destination_port="",
+                    confirm=True,
+                )
+            finally:
+                _zone_cache.pop("default", None)
+
+            body = mock_client.post.call_args[1]["json_data"]
+            assert body["destination"]["port_matching_type"] == "ANY"
+            assert "port" not in body["destination"]
+            assert body["source"]["port_matching_type"] == "ANY"
+            assert "port" not in body["source"]
+
+    @pytest.mark.asyncio
+    async def test_port_with_whitespace_is_trimmed(self, local_settings: Settings) -> None:
+        from src.tools.firewall_policies import _zone_cache, create_firewall_policy
+
+        _zone_cache["default"] = {"z1": "z1", "z2": "z2"}
+        with patch("src.tools.firewall_policies.UniFiClient") as MockClient:
+            mock_client = AsyncMock()
+            mock_client._site_uuid_to_name = {}
+            MockClient.return_value.__aenter__.return_value = mock_client
+            mock_client.is_authenticated = True
+            mock_client.post.return_value = {
+                "_id": "p1",
+                "name": "DNS",
+                "action": "ALLOW",
+                "enabled": True,
+                "protocol": "udp",
+                "schedule": {"mode": "ALWAYS"},
+                "source": {"zone_id": "z1", "matching_target": "ANY"},
+                "destination": {"zone_id": "z2", "matching_target": "ANY"},
+            }
+            try:
+                await create_firewall_policy(
+                    name="DNS",
+                    action="ALLOW",
+                    site_id="default",
+                    settings=local_settings,
+                    source_zone_id="z1",
+                    destination_zone_id="z2",
+                    protocol="udp",
+                    destination_port=" 53 ",
+                    confirm=True,
+                )
+            finally:
+                _zone_cache.pop("default", None)
+
+            body = mock_client.post.call_args[1]["json_data"]
+            assert body["destination"]["port"] == "53"

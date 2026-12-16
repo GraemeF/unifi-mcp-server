@@ -13,7 +13,8 @@ from typing import Any
 
 from ..api.client import UniFiClient
 from ..config import APIType, Settings
-from ..utils import APIError, get_logger, log_audit, sanitize_log_message
+from ..utils import APIError, get_logger, log_audit, sanitize_log_message, validate_site_id
+from ..utils.tool_kind import read_tool, write_tool
 from ..utils.validators import coerce_bool
 
 logger = get_logger(__name__)
@@ -41,6 +42,7 @@ def _unwrap(response: Any) -> list[dict[str, Any]]:
 # --------------------------------------------------------------------------- #
 
 
+@read_tool
 async def list_wan_dns(
     site_id: str,
     settings: Settings,
@@ -50,6 +52,7 @@ async def list_wan_dns(
     Returns each WAN interface's name, ID, current DNS servers, and
     dns_preference mode (``auto`` or ``manual``).
     """
+    site_id = validate_site_id(site_id)
     _ensure_local_api(settings)
 
     async with UniFiClient(settings) as client:
@@ -80,6 +83,7 @@ async def list_wan_dns(
         ]
 
 
+@write_tool
 async def update_wan_dns(
     wan_network_id: str,
     site_id: str,
@@ -103,6 +107,7 @@ async def update_wan_dns(
         confirm: REQUIRED True
         dry_run: Preview without applying
     """
+    site_id = validate_site_id(site_id)
     _ensure_local_api(settings)
 
     confirm_bool = coerce_bool(confirm)
@@ -170,6 +175,7 @@ async def update_wan_dns(
 # --------------------------------------------------------------------------- #
 
 
+@read_tool
 async def get_dns_filter_settings(
     site_id: str,
     settings: Settings,
@@ -179,6 +185,7 @@ async def get_dns_filter_settings(
     Returns the global ``dns_filtering`` toggle and the per-network
     ``dns_filters`` list from the ``[ips]`` settings.
     """
+    site_id = validate_site_id(site_id)
     _ensure_local_api(settings)
 
     async with UniFiClient(settings) as client:
@@ -204,6 +211,7 @@ async def get_dns_filter_settings(
         }
 
 
+@write_tool
 async def update_dns_filter(
     site_id: str,
     settings: Settings,
@@ -236,6 +244,7 @@ async def update_dns_filter(
         confirm: REQUIRED True
         dry_run: Preview without applying
     """
+    site_id = validate_site_id(site_id)
     _ensure_local_api(settings)
 
     confirm_bool = coerce_bool(confirm)

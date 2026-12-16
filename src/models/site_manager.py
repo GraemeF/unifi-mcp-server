@@ -2,33 +2,52 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class SiteHealthSummary(BaseModel):
-    """Health status for a site."""
+    """Site statistics with device availability inferred from documented counters."""
 
     site_id: str = Field(..., description="Site identifier")
     site_name: str = Field(..., description="Site name")
-    status: Literal["healthy", "degraded", "down"] = Field(..., description="Health status")
-    devices_online: int = Field(0, description="Number of online devices")
-    devices_total: int = Field(0, description="Total number of devices")
-    clients_active: int = Field(0, description="Number of active clients")
-    uptime_percentage: float = Field(0.0, description="Uptime percentage")
-    last_updated: str = Field(..., description="Last update timestamp (ISO)")
+    status: Literal["healthy", "degraded", "down", "unknown"] = Field(
+        ..., description="Device availability only; not overall internet or WiFi health"
+    )
+    status_source: Literal["device_counts"] | None = Field(
+        None, description="Source of the inferred device availability status"
+    )
+    status_reason: (
+        Literal["all_gateways_offline", "offline_devices", "no_offline_devices"] | None
+    ) = Field(None, description="Device count rule used to infer status")
+    reported_internet_issue_count: int | None = Field(
+        None,
+        description="Number of internet issue entries reported, without asserting they are active",
+    )
+    reported_internet_issue_types: list[str] | None = Field(
+        None, description="Issue flags reported by Site Manager, with no current-state guarantee"
+    )
+    devices_online: int | None = Field(None, description="Number of online devices, when reported")
+    devices_total: int | None = Field(None, description="Total number of devices, when reported")
+    clients_active: int | None = Field(None, description="WiFi plus wired clients, when reported")
+    uptime_percentage: float | None = Field(None, description="Reported WAN uptime percentage")
+    last_updated: str | None = Field(None, description="Update timestamp, when provided")
 
 
 class InternetHealthMetrics(BaseModel):
-    """Internet connectivity metrics."""
+    """Latest reported ISP metric interval; no speed test is requested."""
 
     site_id: str | None = Field(None, description="Site identifier (None for aggregate)")
     latency_ms: float | None = Field(None, description="Average latency in milliseconds")
-    packet_loss_percent: float = Field(0.0, description="Packet loss percentage")
+    packet_loss_percent: float | None = Field(None, description="Reported packet loss percentage")
     jitter_ms: float | None = Field(None, description="Jitter in milliseconds")
     bandwidth_up_mbps: float | None = Field(None, description="Upload bandwidth in Mbps")
     bandwidth_down_mbps: float | None = Field(None, description="Download bandwidth in Mbps")
-    status: Literal["healthy", "degraded", "down"] = Field(..., description="Health status")
-    last_tested: str = Field(..., description="Last test timestamp (ISO)")
+    uptime_percentage: float | None = Field(None, description="Reported WAN uptime percentage")
+    status: Literal["healthy", "degraded", "down", "unknown"] = Field(
+        ..., description="Health status, if known"
+    )
+    last_reported: str | None = Field(None, description="Latest ISP metric interval timestamp")
+    last_tested: str | None = Field(None, description="Speed test timestamp, if available")
 
 
 class CrossSiteStatistics(BaseModel):
@@ -38,11 +57,21 @@ class CrossSiteStatistics(BaseModel):
     sites_healthy: int = Field(0, description="Number of healthy sites")
     sites_degraded: int = Field(0, description="Number of degraded sites")
     sites_down: int = Field(0, description="Number of down sites")
+    sites_unknown: int = Field(
+        0, description="Number of sites without enough statistics for status"
+    )
+    totals_complete: bool = Field(
+        True, description="Whether every site reported device and client counts"
+    )
     total_devices: int = Field(0, description="Total number of devices")
     devices_online: int = Field(0, description="Total online devices")
     total_clients: int = Field(0, description="Total number of clients")
-    total_bandwidth_up_mbps: float = Field(0.0, description="Total upload bandwidth")
-    total_bandwidth_down_mbps: float = Field(0.0, description="Total download bandwidth")
+    total_bandwidth_up_mbps: float | None = Field(
+        None, description="Total upload bandwidth, if measured"
+    )
+    total_bandwidth_down_mbps: float | None = Field(
+        None, description="Total download bandwidth, if measured"
+    )
     site_summaries: list[SiteHealthSummary] = Field(
         default_factory=list, description="Health summary for each site"
     )
@@ -84,10 +113,26 @@ class SitePerformanceMetrics(BaseModel):
     avg_latency_ms: float | None = Field(None, description="Average latency")
     avg_bandwidth_up_mbps: float | None = Field(None, description="Average upload bandwidth")
     avg_bandwidth_down_mbps: float | None = Field(None, description="Average download bandwidth")
-    uptime_percentage: float = Field(0.0, description="Uptime percentage")
-    device_online_percentage: float = Field(0.0, description="Percentage of devices online")
-    client_count: int = Field(0, description="Active clients")
-    health_status: Literal["healthy", "degraded", "down"] = Field(..., description="Overall status")
+    uptime_percentage: float | None = Field(None, description="Reported WAN uptime percentage")
+    device_online_percentage: float | None = Field(
+        None, description="Percentage of devices online, when counts are available"
+    )
+    client_count: int | None = Field(None, description="Active clients, when reported")
+    health_status: Literal["healthy", "degraded", "down", "unknown"] = Field(
+        ..., description="Inferred device availability; not overall internet or WiFi health"
+    )
+    health_status_source: Literal["device_counts"] | None = Field(
+        None, description="Source of the device availability status"
+    )
+    health_status_reason: (
+        Literal["all_gateways_offline", "offline_devices", "no_offline_devices"] | None
+    ) = Field(None, description="Device count rule used to infer status")
+    reported_internet_issue_count: int | None = Field(
+        None, description="Number of reported issue entries, not necessarily active"
+    )
+    reported_internet_issue_types: list[str] | None = Field(
+        None, description="Reported issue flags, with no current-state guarantee"
+    )
 
 
 class CrossSitePerformanceComparison(BaseModel):
@@ -100,7 +145,7 @@ class CrossSitePerformanceComparison(BaseModel):
     worst_performing_site: SitePerformanceMetrics | None = Field(
         None, description="Site with worst overall performance"
     )
-    average_uptime: float = Field(0.0, description="Average uptime across all sites")
+    average_uptime: float | None = Field(None, description="Average reported uptime across sites")
     average_latency_ms: float | None = Field(None, description="Average latency across sites")
     site_metrics: list[SitePerformanceMetrics] = Field(
         default_factory=list, description="Metrics for each site"
@@ -134,34 +179,62 @@ class ISPMetrics(BaseModel):
 
 
 class SDWANConfig(BaseModel):
-    """SD-WAN configuration from Site Manager API."""
+    """Site Manager SD-WAN summary/detail; preserve version-specific nested data.
 
-    config_id: str = Field(..., description="Configuration identifier")
-    name: str = Field(..., description="Configuration name")
-    topology_type: Literal["hub-spoke", "mesh", "point-to-point"] = Field(
-        ..., description="SD-WAN topology type"
-    )
-    hub_site_ids: list[str] = Field(default_factory=list, description="Hub site identifiers")
-    spoke_site_ids: list[str] = Field(default_factory=list, description="Spoke site identifiers")
-    failover_enabled: bool = Field(False, description="Failover configuration enabled")
-    created_at: str = Field(..., description="Creation timestamp (ISO)")
-    updated_at: str = Field(..., description="Last update timestamp (ISO)")
-    status: Literal["active", "inactive", "pending"] = Field(
-        ..., description="Configuration status"
-    )
+    The v1.0.0 list supplies id/name/type only. Detail includes settings, hubs
+    and spokes; those nested values are not a typed steering-policy contract.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    id: str
+    name: str
+    type: str
+    settings: dict[str, object] | None = None
+    hubs: list[dict[str, object]] | None = None
+    spokes: list[dict[str, object]] | None = None
+
+
+class SDWANStatusConnection(BaseModel):
+    """Known connection shape; keep documented tunnel extensions intact."""
+
+    model_config = ConfigDict(extra="allow")
+
+    tunnels: list[dict[str, object]] | None = None
+
+
+class SDWANStatusSite(BaseModel):
+    """Hub/spoke status with independently validated apply and tunnel state."""
+
+    model_config = ConfigDict(extra="allow")
+
+    applyStatus: (
+        Literal[
+            "ok", "creating", "updating", "removing", "createFailed", "updateFailed", "removeFailed"
+        ]
+        | None
+    ) = None
+    connections: list[SDWANStatusConnection] | None = None
+    primaryWanStatus: dict[str, object] | None = None
+    secondaryWanStatus: dict[str, object] | None = None
 
 
 class SDWANConfigStatus(BaseModel):
-    """SD-WAN configuration deployment status."""
+    """Site Manager deployment/generation status, not an inferred health score.
 
-    config_id: str = Field(..., description="Configuration identifier")
-    deployment_status: Literal["deployed", "deploying", "failed", "pending"] = Field(
-        ..., description="Deployment status"
-    )
-    sites_deployed: int = Field(0, description="Number of sites successfully deployed")
-    sites_total: int = Field(0, description="Total number of sites in configuration")
-    last_deployment_at: str | None = Field(None, description="Last deployment timestamp (ISO)")
-    error_message: str | None = Field(None, description="Error message if deployment failed")
+    The upstream response contains hub/spoke apply states and tunnel records;
+    preserve them, including future fields, without inventing healthy defaults.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    id: str
+    fingerprint: str | None = None
+    generateStatus: Literal["OK", "GENERATING", "GENERATE_FAILED"] | None = None
+    hubs: list[SDWANStatusSite] | None = None
+    spokes: list[SDWANStatusSite] | None = None
+    errors: list[object] | None = None
+    warnings: list[object] | None = None
 
 
 class Host(BaseModel):

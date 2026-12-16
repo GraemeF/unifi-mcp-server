@@ -209,7 +209,33 @@ scripts/scraped-api-spec-*.json
 scripts/api-diff-*.json
 scripts/node_modules/
 scripts/package-lock.json
+node_modules/
+package-lock.json
+.codex/
+.omc/
 MagicMock/
 .mcpregistry_github_token
 .mcpregistry_registry_token
 bandit-report.json
+
+# Personal / Tool-specific configs (xerj, cursor rules are kept at project level but personal MCP overrides cleaned)
+.mcp.json
+.xerj/
+
+# Exception: the repository root .mcp.json is the plugin's MCP server
+# definition, not a personal override. It holds only ${VAR} placeholders and
+# carries no credential, and the plugin does not load without it.
+!.mcp.json
+
+
+# Ansible deploy (deploy/ansible): secrets and downloaded collections
+deploy/ansible/inventories/*/group_vars/all/vault.yml
+deploy/ansible/collections/
+deploy/ansible/.molecule-venv/
+deploy/ansible/.cache/
+
+# Claude Code plugin session state (autoharness, handoff notes, nudge counters)
+autoharness/
+.handoff/
+.claude/handoff-nudge-state.json
+.claude/skill-nudge-state

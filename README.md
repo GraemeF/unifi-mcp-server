@@ -1,154 +1,302 @@
-# <img src="https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/unifi-dark.png" alt="UniFi Dark Logo" width="40" /> UniFi MCP Server
+<p align="center">
+  <img src="assets/unifi-mcp-server-logo.png" alt="UniFi MCP Server logo" width="200" height="200">
+</p>
 
-[![CI](https://github.com/enuno/unifi-mcp-server/actions/workflows/ci.yml/badge.svg)](https://github.com/enuno/unifi-mcp-server/actions/workflows/ci.yml)
-[![Security](https://github.com/enuno/unifi-mcp-server/actions/workflows/security.yml/badge.svg)](https://github.com/enuno/unifi-mcp-server/actions/workflows/security.yml)
-[![codecov](https://codecov.io/github/enuno/unifi-mcp-server/graph/badge.svg?token=ZD314B59CE)](https://codecov.io/github/enuno/unifi-mcp-server)
-[![PyPI](https://img.shields.io/pypi/v/unifi-mcp-server.svg)](https://pypi.org/project/unifi-mcp-server/)
-[![Python](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
-[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/enuno/unifi-mcp-server)
+<h1 align="center">UniFi MCP Server</h1>
 
-A Model Context Protocol (MCP) server that exposes the UniFi Network Controller API, enabling AI agents and applications to interact with UniFi network infrastructure in a standardized way.
+<p align="center">
+  <strong>AI-native control of UniFi networks through the Model Context Protocol</strong>
+</p>
 
-## 📋 Version Notice
+<p align="center">
 
-**Current Stable Release**: 0.2.5 (May 1, 2026) 🎉
+  [![CI](https://github.com/enuno/unifi-mcp-server/actions/workflows/ci.yml/badge.svg)](https://github.com/enuno/unifi-mcp-server/actions/workflows/ci.yml)
+  [![Security](https://github.com/enuno/unifi-mcp-server/actions/workflows/security.yml/badge.svg)](https://github.com/enuno/unifi-mcp-server/actions/workflows/security.yml)
+  [![codecov](https://codecov.io/github/enuno/unifi-mcp-server/graph/badge.svg?token=ZD314B59CE)](https://codecov.io/github/enuno/unifi-mcp-server)
+  [![PyPI](https://img.shields.io/pypi/v/unifi-mcp-server.svg)](https://pypi.org/project/unifi-mcp-server/)
+  [![Python](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
+  [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
+  [![Documentation](https://img.shields.io/badge/docs-UniFi%20MCP-0D9373)](https://unifi-mcp-docs.hashgrid.net/)
+  [![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-6E56CF)](https://deepwiki.com/enuno/unifi-mcp-server)
 
-**Installation:**
+</p>
+
+An MCP server that exposes UniFi Network, UniFi Protect and the UniFi cloud APIs (Site Manager, Mobility, InnerSpace, Carrier Fabric) as MCP tools, so AI agents can read and change UniFi infrastructure through one standard interface. It runs against one controller or, in fleet mode, many.
+
+**Current release: 0.14.0.** See [CHANGELOG.md](CHANGELOG.md) for what changed.
+
+  [![UniFi MCP Server MCP server – quality and maintenance score on Glama](https://glama.ai/mcp/servers/enuno/unifi-mcp-server/badges/card.svg)](https://glama.ai/mcp/servers/enuno/unifi-mcp-server)
+
+## Contents
+
+- [Features](#features)
+- [API modes](#api-modes)
+- [Quick start](#quick-start)
+- [Agent skills](#agent-skills)
+- [Tool profiles and safety controls](#tool-profiles-and-safety-controls)
+- [Network transports and deployment](#network-transports-and-deployment)
+- [Calling the server from code](#calling-the-server-from-code)
+- [Native MCP prompts](#native-mcp-prompts)
+- [Documentation](#documentation)
+- [Development](#development)
+
+## Features
+
+The live tool registry exposes the local tools from the modules selected in `src/main.py`.
+
+- **Network:** clients (search, block, reconnect), networks and VLANs, WiFi SSIDs, DHCP reservations, DNS, WAN, guest vouchers, QoS profiles and traffic routes, DPI statistics, traffic flows (including lookup by flow ID), client-connection events and bulk client editing, and Matter/Thread inventory on Network 11.
+- **Devices:** inventory, adoption, restart, locate, upgrade, radio settings, port profiles and per-port overrides, switching and stacks, topology export (JSON, GraphML, DOT), diagnostics, WiFi channel planning.
+- **Security:** legacy firewall rules and groups, zone-based firewall (zones, policies, zone matrix), ACL rules, traffic matching lists, port forwarding, VPN and site-to-site VPN, content filtering, RADIUS and the guest portal.
+- **Protect:** cameras, NVRs, views, events, sensors, lights, chimes, sirens, relays, speakers, alarm hubs and the alarm manager.
+- **Cloud:** Site Manager (hosts, sites, cross-site statistics), the connector proxy, Mobility workspaces and devices, InnerSpace floor plans and inventory, Carrier Fabric subscribers and service plans.
+- **Operations:** sites, backups (create, schedule, download, restore), events, multi-site aggregation, device migration between sites, console NetFlow export configuration, and gateway packet capture.
+- **Fleet mode** (optional, with Postgres and Redis): many controllers behind one server, a controller registry with encrypted credentials, server-issued tokens with roles, a shared read cache, several replicas and background workers, and `fleet_*` tools that read across controllers. See [MULTI_CONTROLLER.md](MULTI_CONTROLLER.md) and [docs/FLEET_SCALING_PLAN.md](docs/FLEET_SCALING_PLAN.md).
+- **Native prompts:** eight parameterised UniFi operational workflows (health check, client connectivity, WiFi performance, device investigation, firewall review, change planning, Protect health, fleet summary) exposed through the standard `prompts/list` and `prompts/get` operations. See [docs/PROMPTS.md](docs/PROMPTS.md).
+- **Safety:** every mutating tool needs `confirm=True` and supports `dry_run=True`, plus read-only and dry-run server modes, role-based access over risk tiers, and a hash-chained audit log (see [below](#tool-profiles-and-safety-controls)).
+- **A2A discovery and delegation:** an agent card built from the live tool registry, served at `/a2a/agent-card` and `/.well-known/agent-card.json`, plus a capability manifest and a delegation endpoint that runs a registered tool under the server's own role, confirmation and audit controls. See [A2A.md](A2A.md).
+- **Observability:** Prometheus `/metrics`, `/healthz`, SIEM export of audit records, optional Redis caching, webhooks with HMAC verification.
+
+## API modes
+
+Set `UNIFI_API_TYPE` to choose how the server reaches UniFi.
+
+| Mode | What it reaches | Use it for |
+|---|---|---|
+| `local` (recommended) | Your UniFi console or gateway on the LAN (`UNIFI_LOCAL_HOST`) | Everything: device and client control, configuration, firewall, Protect |
+| `cloud-ea` | UniFi's Early Access cloud API | Sites and aggregate statistics; no per-device control or configuration |
+| `cloud-v1` | UniFi's stable v1 cloud API | Sites and aggregate statistics; no per-device control or configuration |
+
+The cloud tools (Site Manager, Mobility, InnerSpace, Carrier Fabric) call `api.ui.com` and are registered in every mode. Set `UNIFI_SITE_MANAGER_ENABLED=true` to use Site Manager tools; actual exposure also depends on the selected profile. The existing Site Manager SD-WAN config list/detail/status reads use the official v1.0.0 `/v1/sd-wan-configs` paths after the 2026-11-08 reconciliation; this does not implement typed destination/performance steering policies, policy writes, or prove live account interoperability (see [API.md](API.md) and [the gap reconciliation](docs/COMPETITOR_GAP_RECONCILIATION.md)).
+
+Site Manager health summaries use the documented `/v1/sites` statistics and
+`/v1/isp-metrics/5m` records. These report available values without running a
+speed test. The `statistics` fields can differ by UniFi Network version;
+unavailable values appear as `null` or `unknown`. The inferred site status
+describes device availability; reported internet issue entries appear separately
+because they do not by themselves prove a current fault (see [API.md](API.md)).
+That data mapping has been checked read-only against one Site Manager account;
+the added edge cases use mocked responses, and version-wide live compatibility
+has not been verified.
+
+Zone-based firewall tools need UniFi Network 9.0 or later. Some documented UniFi endpoints do not exist on every firmware version; see [docs/UNIFI_API.md](docs/UNIFI_API.md).
+
+The Matter and Thread reads need UniFi Network 11 or later. No published UniFi contract exposes a Matter or Thread path, so these tools are built against routes derived from the vendor's own Network 11.0.97 application package and verified only as far as a Network 10.6 controller allows: both routes answer 404 there, while a control route in the same API family answers 200 with the same API key, which establishes route absence rather than an auth refusal. **A successful Matter or Thread read has not been observed**, so the tools are implemented-needs-verification and report `supported: false` on a controller without the routes. A node's Matter pairing code is never returned. See [the discovery record](docs/research/matter-thread-network-11-discovery.md).
+
+**UniFi Network 11 / UniFi OS 6:** compatible per released documentation, with four items pending live-controller verification — not yet a claim of full support. USG gateways and the classic, self-hosted Network Application Server are removed platform targets; `fleet_health` automatically flags any registered controller with a USG in its device inventory, but there is no API signal to auto-detect a classic Network Application Server, so label that controller instead (e.g. `deployment=classic-server`) and filter on it. Network 11 replaces the statistics engine and resets historical data, so the statistics tools (`get_historical_stats`, `get_speed_test_history`, `get_dpi_statistics`, `list_top_applications`, `get_client_dpi`) attach a `statistics_note` to every empty response — an empty history right after the upgrade is expected, not an outage. `get_historical_stats` can read site-level series from the new MODERN engine with `source="auto"` or `source="modern"` (the legacy archive stays the default); that path is mock-tested only and has not been observed on a Network 11 controller. See [docs/NETWORK_11_COMPATIBILITY.md](docs/NETWORK_11_COMPATIBILITY.md) for the full compatibility matrix.
+
+## Quick start
+
+### 1. Get an API key
+
+1. Sign in to [UniFi Site Manager](https://unifi.ui.com).
+2. Go to **Settings → Control Plane → Integrations** and choose **Create API Key**.
+3. Copy the key. It is shown only once.
+
+### 2. Install
 
 ```bash
-pip install unifi-mcp-server
+pip install unifi-mcp-server          # or: uv tool install unifi-mcp-server
+# Fleet mode extras (Postgres, Redis):
+pip install 'unifi-mcp-server[fleet]'
 ```
 
-**What's New in v0.2.5:**
-
-- 🚀 **SSE/HTTP Transport Mode** - Direct HTTP connectivity for MCP gateway integration with long-lived persistent bidirectional communication channels. Enable with `UNIFI_TRANSPORT_MODE=sse` and `UNIFI_HTTP_PORT=8000`.
-- 🔧 **API Compatibility Fixes** - 7 critical UniFi Network 9.x fixes including firewall policy zone resolution, WLAN band parameter handling, and response parsing
-- ☁️ **Cloud EA API Hardening** - Enhanced Site Manager endpoint resilience with graceful fallbacks and improved error handling
-- 🔐 **Security Updates** - Dependency bumps: fastmcp → latest, MCP framework → 1.26.0+, cryptography → 46.0.5+, httpx → 0.28.1+
-- 🧪 **1,232 Tests Passing** - Maintained high coverage across Python 3.10–3.13
-
-**See:** [RELEASE_NOTES_0.2.5.md](RELEASE_NOTES_0.2.5.md) for complete changelog.
-
-**Previous Release - v0.2.4 (2026-02-19):**
-
-- 🚨 **Critical Startup Fix (issue #42)** - `ImportError: cannot import 'config' from 'agnost'` prevented startup. Fixed by moving agnost imports inside the conditional block.
-- 📌 **Dependency Pin** - Excluded broken `agnost==0.1.13` from version range (`>=0.1.12,!=0.1.13`)
-- 🧪 **1,325 Tests Passing** - 1219 unit + 106 integration tests, cloud-ea API compatibility fixes, Site Manager endpoint hardening
-
-**Previous Release - v0.2.3 (2026-02-18):**
-
-- ✅ P1 API bug fixes (QoS audit_action, Site Manager decorator, Topology warnings, Backup client methods)
-- ✅ P2 RADIUS & Guest Portal — Complete CRUD (get/update for RADIUS accounts and hotspot packages)
-
-**Previous Release - v0.2.2 (2026-02-16):**
-
-- 🔌 **Port Profile Management** - 8 new tools for switch port configuration (PoE, VLAN, 802.1X, LLDP-MED)
-- 🔒 **Security Updates** - Critical dependency updates (FastMCP 2.14.5, MCP 1.26.0, cryptography 46.0.5)
-- 🧪 **1,068 Tests Passing** - 75 new tests, all passing across Python 3.10, 3.11, 3.12
-
-**Major Release - v0.2.0 (2026-01-25):**
-
-- ✨ **74 MCP Tools** - All 7 feature phases complete
-- 📦 **Published on PyPI** - Easy installation with pip/uv
-- 📊 **QoS Management** - Traffic prioritization and bandwidth control (11 tools)
-- 💾 **Backup & Restore** - Automated scheduling and verification (8 tools)
-- 🌐 **Multi-Site Aggregation** - Cross-site analytics and management (4 tools)
-- 🔒 **ACL & Traffic Filtering** - Advanced traffic control (7 tools)
-- 🏢 **Site Management** - Multi-site provisioning and VPN (9 tools)
-- 🔐 **RADIUS & Guest Portal** - 802.1X authentication (6 tools)
-- 🗺️ **Network Topology** - Complete topology mapping and visualization (5 tools)
-
-See [CHANGELOG.md](CHANGELOG.md) for complete release notes and [VERIFICATION_REPORT.md](docs/archive/VERIFICATION_REPORT.md) for detailed verification.
-
-## 🌐 API Mode Support
-
-The UniFi MCP Server supports **three distinct API modes** with different capabilities:
-
-### Local Gateway API (Recommended) ✅
-
-**Full feature support** - Direct access to your UniFi gateway.
-
-- ✅ **All Features Available**: Device management, client control, network configuration, firewall rules, WiFi management
-- ✅ **Real-time Data**: Access to live device/client statistics and detailed information
-- ✅ **Configuration Changes**: Create, update, delete networks, VLANs, firewall rules, SSIDs
-- 📍 **Requirement**: Local network access to your UniFi gateway (e.g., 192.168.2.1)
-- ⚙️ **Configuration**: `UNIFI_API_TYPE=local` + `UNIFI_LOCAL_HOST=<gateway-ip>`
-
-### Cloud Early Access API ⚠️
-
-**Site-centric access** - UniFi cloud API with limited but functional read-only capabilities.
-
-- ✅ **Site Management**: List sites, get site details (matches by `siteId`, `_id`, `name`, or `meta.name`)
-- ✅ **Site Manager API** (optional): Multi-site aggregation, host inventory, cross-site statistics
-  - Enable with `UNIFI_SITE_MANAGER_ENABLED=true`
-  - Gracefully degrades when endpoints are unavailable
-- ⚠️ **No Individual Device/Client Access**: Cannot query specific devices or clients
-- ⚠️ **No Configuration Changes**: Cannot modify networks, firewall rules, or settings
-- ⚙️ **Configuration**: `UNIFI_API_TYPE=cloud-ea` + optional `UNIFI_SITE_MANAGER_ENABLED=true`
-- 📊 **Rate Limit**: 100 requests/minute
-
-### Cloud V1 API ⚠️
-
-**Limited to aggregate statistics** - UniFi stable v1 cloud API.
-
-- ✅ **Site Information**: List sites with aggregate statistics (device counts, client counts, bandwidth)
-- ⚠️ **No Individual Device/Client Access**: Cannot query specific devices or clients
-- ⚠️ **No Configuration Changes**: Cannot modify networks, firewall rules, or settings
-- ⚙️ **Configuration**: `UNIFI_API_TYPE=cloud-v1`
-- 📊 **Rate Limit**: 10,000 requests/minute
-
-**💡 Recommendation**: Use **Local Gateway API** (`UNIFI_API_TYPE=local`) for full functionality. Cloud APIs are suitable only for high-level monitoring dashboards.
-
-## 🔌 Transport Modes
-
-The UniFi MCP Server supports **multiple transport modes** for different deployment scenarios:
-
-### STDIO (Default) ✅
-
-**Local subprocess communication** — Best for Claude Desktop, Cursor, and local AI clients.
-
-- ✅ **Default mode**: No configuration needed
-- ✅ **Zero network overhead**: Direct stdin/stdout communication
-- ✅ **No port required**: Runs as a subprocess of the MCP client
-- ⚙️ **Configuration**: `MCP_SERVER_TRANSPORT=stdio` (default)
-
-### SSE (Server-Sent Events) 🌐
-
-**Network-accessible HTTP server** — Best for MCP gateways and consolidating multiple MCPs.
-
-- ✅ **Network access**: Connect from any MCP client over HTTP
-- ✅ **MCP gateway compatible**: Works with MCP gateways that consolidate servers
-- ✅ **Real-time streaming**: Long-lived connections for continuous communication
-- ⚙️ **Configuration**: `MCP_SERVER_TRANSPORT=sse` + `MCP_SERVER_PORT=3000`
-
-### HTTP 🌐
-
-**Standard HTTP transport** — Alternative network mode.
-
-- ⚙️ **Configuration**: `MCP_SERVER_TRANSPORT=http` + `MCP_SERVER_PORT=3000`
-
-### Streamable HTTP 🌐
-
-**Modern HTTP transport** — Latest MCP transport standard.
-
-- ⚙️ **Configuration**: `MCP_SERVER_TRANSPORT=streamable_http` + `MCP_SERVER_PORT=3000`
-
-**💡 Recommendation**: Use **STDIO** for local AI clients (Claude Desktop, Cursor). Use **SSE** when running behind an MCP gateway to consolidate multiple MCP servers into a single URL.
-
-### Running in SSE Mode
+Or use the container image (amd64, arm64 and arm/v7; the `-fleet` variant for amd64 and arm64):
 
 ```bash
-# Set transport to SSE
-export MCP_SERVER_TRANSPORT=sse
+docker pull ghcr.io/enuno/unifi-mcp-server:latest
+```
+
+### 3. Add it to your MCP client
+
+Claude Desktop (`~/Library/Application Support/Claude/claude_desktop_config.json` on macOS, `%APPDATA%\Claude\claude_desktop_config.json` on Windows), Cursor (`mcp.json`, from **View: Open MCP Settings**) and most other MCP clients take the same `mcpServers` block:
+
+```json
+{
+  "mcpServers": {
+    "unifi": {
+      "command": "uvx",
+      "args": ["unifi-mcp-server"],
+      "env": {
+        "UNIFI_API_KEY": "<your-api-key>",
+        "UNIFI_API_TYPE": "local",
+        "UNIFI_LOCAL_HOST": "192.168.2.1"
+      }
+    }
+  }
+}
+```
+
+If you installed with `pip`, use `"command": "unifi-mcp-server"` and drop `args`. To run the container instead:
+
+```json
+{
+  "mcpServers": {
+    "unifi": {
+      "command": "docker",
+      "args": [
+        "run", "-i", "--rm",
+        "-e", "UNIFI_API_KEY=your-api-key-here",
+        "-e", "UNIFI_API_TYPE=local",
+        "-e", "UNIFI_LOCAL_HOST=192.168.2.1",
+        "ghcr.io/enuno/unifi-mcp-server:latest"
+      ]
+    }
+  }
+}
+```
+
+Keep `-i` and do not add `-d`: the client talks to the server over the container's stdin and stdout.
+
+### 4. Main settings
+
+| Variable | Purpose | Default |
+|---|---|---|
+| `UNIFI_API_KEY` | UniFi API key (required) | — |
+| `UNIFI_API_TYPE` | `local`, `cloud-ea` or `cloud-v1` | `cloud-ea` |
+| `UNIFI_LOCAL_HOST` / `UNIFI_LOCAL_PORT` | Console address in `local` mode. The port depends on the deployment: `443` for a UniFi OS appliance, `11443` for UniFi OS Server 5.1.15+, `8443` for a legacy Network Application Server (whose support is unverified — see API.md, "Which console port to point at") | — / `443` |
+| `UNIFI_LOCAL_VERIFY_SSL` | Verify the console's TLS certificate. `false` logs a warning at startup | `true` |
+| `UNIFI_LOCAL_CA_FILE` | CA certificate (PEM) for a self-signed console, instead of turning verification off. Can be the console's own certificate | — |
+| `UNIFI_LOCAL_TLS_SERVER_NAME` | Name the console's certificate is checked against, when it is not `UNIFI_LOCAL_HOST`: `unifi.local` for UniFi OS's own certificate | — |
+| `UNIFI_DEFAULT_SITE` | Site used when a tool call names none | `default` |
+| `UNIFI_SITE_MANAGER_ENABLED` | Enable the cloud tools (Site Manager, Mobility, InnerSpace, Carrier) | `false` |
+| `UNIFI_PROFILE` | Register only one group of tools ([profiles](#tool-profiles-and-safety-controls)) | all |
+| `UNIFI_READ_ONLY` / `UNIFI_DRY_RUN` | Read-only or preview-only server | `false` |
+| `DEBUG` | Registers `debug_api_request` (raw GET/DELETE, destructive tier, removed by read-only). Leave unset in production | unset |
+| `MCP_SERVER_TRANSPORT` | `stdio`, `streamable_http`, `http` or `sse` | `stdio` |
+| `MCP_AUTH_TOKEN` | Bearer token, required on network transports; `viewer:<token>` (or `operator:`, `admin:`) limits a token's role | — |
+| `REDIS_URL` | Optional response cache | — |
+| `WEBHOOK_SECRET` | HMAC secret for incoming UniFi webhooks | — |
+| `DATABASE_URL` | Turns on fleet mode (Postgres) | — |
+
+[.env.example](.env.example) lists every setting with comments, including audit logging, SIEM export, metrics, Supermemory and agnost.ai.
+
+## Plugins
+
+The repository is a Claude Code plugin and a self-hosted Claude marketplace. The plugin ships the MCP server over stdio and the operator skills.
+
+```bash
+/plugin marketplace add enuno/unifi-mcp-server
+/plugin install unifi-mcp-server --marketplace enuno/unifi-mcp-server
+```
+
+The plugin starts the server read-only and with a small tool profile. Set `UNIFI_API_KEY` in your environment before installing; the plugin never stores a credential. To let the agent change controller state, set `UNIFI_READ_ONLY=false` and widen `UNIFI_PROFILE`.
+
+`UNIFI_PROFILE` defaults to `minimal`, which registers the site, client and device tools. An unset variable does not select every tool; set `UNIFI_PROFILE=all` for the full surface.
+
+ChatGPT and Codex get a skills-only package, because the skills are the portable part and this project has no hosted MCP endpoint to point ChatGPT at. See [docs/PLUGINS.md](docs/PLUGINS.md) for the full install and publish steps, [docs/CHATGPT_CONNECTOR.md](docs/CHATGPT_CONNECTOR.md) for the ChatGPT connector, and [docs/GROK.md](docs/GROK.md) for the Grok connector.
+
+## Agent skills
+
+The `skills/` directory contains 16 installable agent skills. Each is a Markdown `SKILL.md` that an AI agent loads when relevant: operator skills guide safe use of a running server; developer skills give repository-specific implementation procedures. The summaries below describe when to use each skill and its main workflow. Follow the linked `SKILL.md` for complete tool references, prerequisites, examples, safety gates, and troubleshooting guidance.
+
+**Using the server (operator skills)**
+
+| Skill | When to use it and what it covers |
+|---|---|
+| [`unifi-network`](skills/unifi-network/SKILL.md) | Inspect and manage connected clients, networks/VLANs, WiFi/SSIDs, DHCP reservations, DNS filters, WAN connections, and guest vouchers. |
+| [`unifi-devices`](skills/unifi-devices/SKILL.md) | Inventory, adopt, diagnose, restart, or upgrade UniFi hardware; configure radios, port profiles, switching, stacks, and topology. |
+| [`unifi-security`](skills/unifi-security/SKILL.md) | Review or manage firewall rules/groups, zone-based firewall, ACLs, port forwarding, VPNs, and content filtering; observe local-mode and firmware requirements. |
+| [`unifi-system`](skills/unifi-system/SKILL.md) | Administer sites and backups; investigate QoS/routes, traffic flows, DPI, RADIUS, guest portal, and traffic matching lists. |
+| [`unifi-protect`](skills/unifi-protect/SKILL.md) | Work with cameras, NVRs, alarms, sensors, chimes, sirens, lights, viewers, events, and Protect configuration, with privacy and safety considerations. |
+| [`unifi-fleet-operations`](skills/unifi-fleet-operations/SKILL.md) | Operate multiple controllers through one server: select the target controller, route calls, inspect fleet health, manage registry entries, and understand fan-out limits. |
+| [`unifi-channel-planning`](skills/unifi-channel-planning/SKILL.md) | Turn AP and neighbor observations into a low-interference channel plan, including planning constraints, scoring, validation, and safe rollout. |
+| [`unifi-discovery`](skills/unifi-discovery/SKILL.md) | Check what a server exposes, its health and profile, then choose the appropriate local, cloud, or fleet backend before using tools. |
+| [`unifi-safe-changes`](skills/unifi-safe-changes/SKILL.md) | Gate state changes with `confirm`, `dry_run`, read-only mode, risk awareness, rollback planning, and audit checks. Use when a mutation is proposed or a call is refused. |
+| [`unifi-mcp-setup`](skills/unifi-mcp-setup/SKILL.md) | Set up or configure the server: installation, environment variables, API-mode capability matrix, profiles, and example prompts. |
+
+**Changing this codebase (developer skills)**
+
+| Skill | When to use it and what it covers |
+|---|---|
+| [`unifi-mcp-tool-builder`](skills/unifi-mcp-tool-builder/SKILL.md) | Add an MCP tool end to end: research the API, design models and function behavior, register it, write tests, and update documentation. |
+| [`unifi-network-config-tools`](skills/unifi-network-config-tools/SKILL.md) | Implement or test Network configuration tools, including endpoint URL spaces, site-ID translation, read-modify-write behavior, caching, and firmware-specific cases. |
+| [`unifi-security-tools`](skills/unifi-security-tools/SKILL.md) | Implement or test security tools across firewall, ZBF, ACL, port forwarding, traffic matching, RADIUS, and related areas; covers endpoint/ID mapping and risk tiers. |
+| [`unifi-protect-tools`](skills/unifi-protect-tools/SKILL.md) | Implement or test Protect modules, HTTP/WebSocket paths, v7 models, response shapes, and the confirmed/dry-run write pattern. |
+| [`unifi-cloud-fleet-tools`](skills/unifi-cloud-fleet-tools/SKILL.md) | Implement or test Site Manager, connector, integration API, Mobility, InnerSpace, Carrier Fabric, and fleet routing/authentication. |
+| [`unifi-docs-sync`](skills/unifi-docs-sync/SKILL.md) | Keep the live tool registry, A2A card, native prompt catalog, API reference, skills, and generated artifacts aligned; includes the drift-test workflow. |
+
+### Install
+
+Claude Code loads skills from `~/.claude/skills/<name>/SKILL.md` (every session) or `<project>/.claude/skills/<name>/SKILL.md` (one project). Copy the folders you want:
+
+```bash
+git clone https://github.com/enuno/unifi-mcp-server.git
+cd unifi-mcp-server
+mkdir -p ~/.claude/skills
+
+# All operator skills
+cp -r skills/unifi-network skills/unifi-devices skills/unifi-security \
+      skills/unifi-system skills/unifi-protect skills/unifi-fleet-operations \
+      skills/unifi-channel-planning skills/unifi-discovery \
+      skills/unifi-safe-changes skills/unifi-mcp-setup ~/.claude/skills/
+
+# Or one skill
+cp -r skills/unifi-security ~/.claude/skills/
+
+# The one-file overview of the whole server
+cp -r skills/unifi-mcp-setup ~/.claude/skills/
+```
+
+Note: `npx skills` (and similar package-skill installers) only install a
+`SKILL.md` at the repository root, not the folders under `skills/`. Install
+individual skills with the `cp -r skills/<name>` commands above instead of
+relying on a root-level skill file.
+
+Other agents that read the same `SKILL.md` format take the same folders; copy them into that agent's skills directory (Codex, for example, reads `.agents/skills/`). To update, pull and copy again. Inside this repository the developer skills are already installed for Claude Code (`.claude/skills/`) and Codex (`.agents/skills/`).
+
+### Use
+
+You don't invoke a skill yourself. The agent reads each skill's description and loads the one that matches your request, then calls the MCP tools it describes, so the MCP server must also be configured in the same client. For example:
+
+- "Which clients are on the guest VLAN right now?" loads `unifi-network`.
+- "Audit the zone-based firewall for anything that allows WAN to LAN." loads `unifi-security`.
+- "Which APs share a 5 GHz channel with a neighbor? Propose a channel plan." loads `unifi-channel-planning`.
+- "Which controller should I target, and what tools does this server expose?" loads `unifi-discovery`.
+- "Plan maintenance across APs managed by two controllers." loads `unifi-fleet-operations`.
+- "Preview a VLAN change and explain how to roll it back." loads `unifi-safe-changes`.
+
+If the agent doesn't pick a skill up, name it ("use the unifi-security skill"). Pair a skill with the matching `UNIFI_PROFILE` to keep the tool list small too. [docs/SKILLS.md](docs/SKILLS.md) has additional guidance on skill installation and profiles.
+
+## Tool profiles and safety controls
+
+**Profiles.** `UNIFI_PROFILE` registers only one group of modules, so the client sees fewer tool definitions:
+
+| Profile | Tools | Covers |
+|---|---|---|
+| `network` | 48 | Clients, networks, WiFi, DHCP, DNS, WAN, vouchers, channel planning |
+| `devices` | 53 | Devices, control, migration, ports, switching, topology, diagnostics |
+| `security` | 47 | Firewall, ZBF, ACLs, port forwarding, VPN, content filtering |
+| `system` | 182 | Sites, backups, events, DPI, QoS, RADIUS, traffic flows, Protect, cloud |
+| `protect` | 75 | The Protect modules |
+| `mobility` / `innerspace` / `carrier` | 12 / 10 / 15 | One cloud API each |
+| `minimal` | 19 | Sites, clients, devices |
+
+Counts include the four fleet tools every profile gets. An unknown profile logs a warning and loads everything.
+
+**Safety controls.**
+
+- Every mutating tool requires `confirm=True`, and `dry_run=True` returns the change it would make without making it.
+- `UNIFI_READ_ONLY=true` leaves mutating tools out of the tool list entirely. `UNIFI_DRY_RUN=true` forces every mutating call into preview mode.
+- `DEBUG=true` adds `debug_api_request`, a raw GET or DELETE to any controller endpoint. It is a destructive-tier tool, a DELETE needs `confirm=True`, and read-only mode removes it. Leave `DEBUG` unset in production.
+- With tokens, each tool has a risk tier (`read`, `write`, `destructive`) and each role a set of tiers: `viewer` reads, `operator` writes, and `admin` can also run destructive tools, including deletes, restores, restarts, client blocking and firewall policy changes. See [API.md](API.md#access-control).
+- Mutations are written to a hash-chained JSON-lines audit log (Postgres in fleet mode), with optional field encryption and SIEM export. See [SECURITY.md](SECURITY.md).
+- Inputs are validated with Pydantic, and credentials are redacted from logs.
+
+## Network transports and deployment
+
+`stdio` is the default and needs no port. To serve MCP over the network, use Streamable HTTP:
+
+```bash
+export MCP_SERVER_TRANSPORT=streamable_http
 export MCP_SERVER_PORT=3000
-
-# Start the server
+export MCP_AUTH_TOKEN=$(openssl rand -hex 32)   # required on every network transport
 unifi-mcp-server
-# Server listening on 0.0.0.0:3000 via sse
+# Listening on 127.0.0.1:3000; clients send Authorization: Bearer $MCP_AUTH_TOKEN
 ```
 
-### Docker Compose for SSE Mode
+Clients and MCP gateways then connect to `http://<host>:3000/mcp`. The server binds to `127.0.0.1` unless you set `MCP_SERVER_HOST`; put an authenticating TLS proxy in front before exposing it further. `http` also works. `sse` is deprecated: client proxies such as `mcp-remote` can race its initialize handshake ([#96](https://github.com/enuno/unifi-mcp-server/issues/96)).
+
+Container, with the published port on loopback:
 
 ```yaml
 services:
@@ -158,1194 +306,212 @@ services:
       UNIFI_API_KEY: your-api-key
       UNIFI_API_TYPE: local
       UNIFI_LOCAL_HOST: 192.168.2.1
-      MCP_SERVER_TRANSPORT: sse
+      MCP_SERVER_TRANSPORT: streamable_http
       MCP_SERVER_PORT: 3000
+      MCP_SERVER_HOST: 0.0.0.0          # inside the container only
+      MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN}
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
 ```
 
-### Connecting via MCP Gateway
+The repository's [docker-compose.yml](docker-compose.yml) adds Redis and the MCP Toolbox dashboard ([MCP_TOOLBOX.md](MCP_TOOLBOX.md)); copy `.env.docker.example` to `.env` and run `make compose-up`. That example starts read-only (`UNIFI_READ_ONLY=true`) with a `viewer` stdio caller (`UNIFI_STDIO_ROLE=viewer`); to allow changes, set `UNIFI_READ_ONLY=false` and raise `UNIFI_STDIO_ROLE` to `operator`, or `admin` for destructive changes.
 
-Once running in SSE mode, configure your MCP gateway to connect:
+- **Ansible:** [deploy/ansible/](deploy/ansible/overview.md) deploys the server alone, a single-host fleet (server, worker, Redis, Postgres), or replicas behind nginx on several hosts. To have an AI agent run the deployment, start from a prompt in [docs/deploy-prompts/](docs/deploy-prompts/overview.md).
+- **Kubernetes:** [deploy/helm/unifi-mcp/](deploy/helm/unifi-mcp/overview.md) is a Helm chart for the server alone or in fleet mode with workers, taking every credential from an existing Secret.
+- **Local dev deployment (either method):** `make helm-deploy-local` or `make ansible-dev-deploy` build the current working tree — including uncommitted changes — tag it `local-<short-sha>[-dirty]`, and deploy it for real, instead of pulling or building from a published release. See the "Deploying from a local checkout" / "Local dev deployment" sections in the two overview docs above.
 
-```json
-{
-  "mcpServers": {
-    "unifi": {
-      "url": "http://your-server-ip:3000/sse"
-    }
-  }
-}
-```
+## Calling the server from code
 
-## Features
-
-### Core Network Management
-
-- **Device Management**: List, monitor, restart, locate, and upgrade UniFi devices (APs, switches, gateways)
-- **Network Configuration**: Create, update, and delete networks, VLANs, and subnets with DHCP configuration
-- **Client Management**: Query, block, unblock, and reconnect clients with detailed analytics
-- **WiFi/SSID Management**: Create and manage wireless networks with WPA2/WPA3, guest networks, and VLAN isolation
-- **Port Profile Management** (v0.2.2): Switch port configuration with PoE, VLAN trunking, 802.1X, LLDP-MED, speed/duplex
-- **Device Port Overrides** (v0.2.2): Per-port configuration on individual switches with smart merge capabilities
-- **Port Forwarding**: Configure port forwarding rules for external access
-- **DPI Statistics**: Deep Packet Inspection analytics for bandwidth usage by application and category
-- **Multi-Site Support**: Work with multiple UniFi sites seamlessly
-- **Real-time Monitoring**: Access device, network, client, and WiFi statistics
-
-### Security & Firewall (v0.2.0)
-
-- **Firewall Rules**: Create, update, and delete firewall rules with advanced traffic filtering
-- **ACL Management**: Layer 3/4 access control lists with rule ordering and priority
-- **Traffic Matching Lists**: IP, MAC, domain, and port-based traffic classification
-- **Zone-Based Firewall**: Modern zone-based security with zone management and zone-to-zone policies
-- **RADIUS Authentication**: 802.1X authentication with RADIUS server configuration
-- **Guest Portal**: Customizable captive portals with hotspot billing and voucher management
-
-### Quality of Service (v0.2.0)
-
-- **QoS Profiles**: Create and manage QoS profiles for traffic prioritization
-- **Traffic Routes**: Time-based routing with schedules and application awareness
-- **Bandwidth Management**: Upload/download limits with guaranteed minimums
-- **ProAV Mode**: Professional audio/video QoS templates
-- **Reference Profiles**: Built-in QoS templates for common applications
-
-### Backup & Operations (v0.2.0)
-
-- **Automated Backups**: Schedule backups with cron expressions
-- **Backup Management**: Create, download, restore, and delete backups
-- **Cloud Sync Tracking**: Monitor backup cloud synchronization status
-- **Checksum Verification**: Ensure backup integrity with SHA-256 checksums
-- **Multiple Backup Types**: Network configurations and full system backups
-
-### Multi-Site Management (v0.2.0)
-
-- **Site Provisioning**: Create, update, and delete UniFi sites
-- **Site-to-Site VPN**: Configure VPN tunnels between sites
-- **Device Migration**: Move devices between sites seamlessly
-- **Site Health Monitoring**: Track site health scores and metrics
-- **Cross-Site Analytics**: Aggregate device and client statistics across locations
-- **Configuration Export**: Export site configurations for backup/documentation
-
-### Network Topology (v0.2.0)
-
-- **Topology Discovery**: Complete network graph with devices and clients
-- **Connection Mapping**: Port-level device interconnections
-- **Multi-Format Export**: JSON, GraphML (Gephi), and DOT (Graphviz) formats
-- **Network Depth Analysis**: Identify network hierarchy and uplink relationships
-- **Visual Coordinates**: Optional device positioning for diagrams
-
-### Advanced Features
-
-- **Redis Caching**: Optional Redis-based caching for improved performance (configurable TTL per resource type)
-- **Webhook Support**: Real-time event processing with HMAC signature verification
-- **Automatic Cache Invalidation**: Smart cache invalidation when configuration changes
-- **Event Handlers**: Built-in handlers for device, client, and alert events
-- **Performance Tracking**: Optional agnost.ai integration for monitoring MCP tool performance and usage analytics
-
-### Safety & Security
-
-- **Confirmation Required**: All mutating operations require explicit `confirm=True` flag
-- **Dry-Run Mode**: Preview changes before applying them with `dry_run=True`
-- **Audit Logging**: All operations logged to `audit.log` for compliance
-- **Input Validation**: Comprehensive parameter validation with detailed error messages
-- **Password Masking**: Sensitive data automatically masked in logs
-- **Type-Safe**: Full type hints and Pydantic validation throughout
-- **Security Scanners**: CodeQL, Trivy, Bandit, Safety, and detect-secrets integration
-
-### Technical Excellence
-
-- **Async Support**: Built with async/await for high performance and concurrency
-- **MCP Protocol**: Standard Model Context Protocol for AI agent integration
-- **Comprehensive Testing**: 1,232 tests with high coverage, all passing across Python 3.10–3.13
-- **CI/CD Pipelines**: Automated testing, security scanning, and Docker builds (18 checks)
-- **Multi-Architecture**: Docker images for amd64, arm64, arm/v7 (32-bit ARM), and arm64/v8
-- **Security Hardened**: Updated critical dependencies (FastMCP, MCP SDK, cryptography)
-- **Quality Metrics**: Black formatting, Ruff linting, comprehensive type hints, Pydantic validation
-
-## Quick Start
-
-### Prerequisites
-
-- Python 3.10 or higher
-- A UniFi account at [unifi.ui.com](https://unifi.ui.com)
-- UniFi API key (obtain from Settings → Control Plane → Integrations)
-- Access to UniFi Cloud API or local gateway
-
-### Installation
-
-#### Using PyPI (Recommended)
-
-The UniFi MCP Server is published on PyPI and can be installed with pip or uv:
-
-```bash
-# Install from PyPI
-pip install unifi-mcp-server
-
-# Or using uv (faster)
-uv pip install unifi-mcp-server
-
-# Install specific version
-pip install unifi-mcp-server==0.2.0
-```
-
-After installation, the `unifi-mcp-server` command will be available globally.
-
-**PyPI Package**: <https://pypi.org/project/unifi-mcp-server/>
-
-#### Using Docker (Alternative)
-
-```bash
-# Pull the latest release
-docker pull ghcr.io/enuno/unifi-mcp-server:0.2.5
-
-# Multi-architecture support: amd64, arm64, arm/v7, arm64/v8
-```
-
-#### Build from Source (Development)
-
-##### Using uv (Recommended)
-
-```bash
-# Install uv if you haven't already
-curl -LsSf https://astral.sh/uv/install.sh | sh
-
-# Clone the repository
-git clone https://github.com/enuno/unifi-mcp-server.git
-cd unifi-mcp-server
-
-# Create virtual environment and install dependencies
-uv venv
-source .venv/bin/activate  # On Windows: .venv\Scripts\activate
-uv pip install -e ".[dev]"
-```
-
-#### Using pip
-
-```bash
-# Clone the repository
-git clone https://github.com/enuno/unifi-mcp-server.git
-cd unifi-mcp-server
-
-# Create virtual environment
-python -m venv .venv
-source .venv/bin/activate  # On Windows: .venv\Scripts\activate
-
-# Install dependencies
-pip install -e ".[dev]"
-```
-
-#### Using Docker Compose (Recommended for Production)
-
-The recommended way to run the UniFi MCP Server with full monitoring capabilities:
-
-```bash
-# 1. Copy and configure environment variables
-cp .env.docker.example .env
-# Edit .env with your UNIFI_API_KEY and AGNOST_ORG_ID
-
-# 2. Start all services (MCP Server + Redis + MCP Toolbox)
-docker-compose up -d
-
-# 3. Check service status
-docker-compose ps
-
-# 4. View logs
-docker-compose logs -f unifi-mcp
-
-# 5. Access MCP Toolbox dashboard
-open http://localhost:8080
-
-# 6. Stop all services
-docker-compose down
-```
-
-**Included Services:**
-
-- **UniFi MCP Server**: Main MCP server with 77 tools (69 functional, 8 deprecated)
-- **MCP Toolbox**: Web-based analytics dashboard (port 8080)
-- **Redis**: High-performance caching layer
-
-See [MCP_TOOLBOX.md](MCP_TOOLBOX.md) for detailed Toolbox documentation.
-
-#### Using Docker (Standalone)
-
-For standalone Docker usage (not with MCP clients):
-
-```bash
-# Pull the image
-docker pull ghcr.io/enuno/unifi-mcp-server:latest
-
-# Run the container in background (Cloud API)
-# Note: -i flag keeps stdin open for STDIO transport
-docker run -i -d \
-  --name unifi-mcp \
-  -e UNIFI_API_KEY=your-api-key \
-  -e UNIFI_API_TYPE=cloud \
-  ghcr.io/enuno/unifi-mcp-server:latest
-
-# OR run with local gateway proxy
-docker run -i -d \
-  --name unifi-mcp \
-  -e UNIFI_API_KEY=your-api-key \
-  -e UNIFI_API_TYPE=local \
-  -e UNIFI_HOST=192.168.2.1 \
-  ghcr.io/enuno/unifi-mcp-server:latest
-
-# Check container status
-docker ps --filter name=unifi-mcp
-
-# View logs
-docker logs unifi-mcp
-
-# Stop and remove
-docker rm -f unifi-mcp
-```
-
-**Note**: For MCP client integration (Claude Desktop, etc.), see the [Usage](#usage) section below for the correct configuration without `-d` flag.
-
-## Build from Source
-
-### Prerequisites
-
-- **Python 3.10+**: Required for running the server
-- **Git**: For cloning the repository
-- **uv** (recommended) or **pip**: For dependency management
-- **Docker** (optional): For containerized builds
-- **Node.js & npm** (optional): For npm package publishing
-
-### Development Build
-
-#### 1. Clone the Repository
-
-```bash
-git clone https://github.com/enuno/unifi-mcp-server.git
-cd unifi-mcp-server
-```
-
-#### 2. Set Up Development Environment
-
-**Using uv (Recommended):**
-
-```bash
-# Install uv if not already installed
-curl -LsSf https://astral.sh/uv/install.sh | sh
-
-# Create virtual environment
-uv venv
-
-# Activate virtual environment
-source .venv/bin/activate  # Linux/macOS
-# Or on Windows: .venv\Scripts\activate
-
-# Install development dependencies
-uv pip install -e ".[dev]"
-
-# Install pre-commit hooks
-pre-commit install
-pre-commit install --hook-type commit-msg
-```
-
-**Using pip:**
-
-```bash
-# Create virtual environment
-python -m venv .venv
-
-# Activate virtual environment
-source .venv/bin/activate  # Linux/macOS
-# Or on Windows: .venv\Scripts\activate
-
-# Upgrade pip
-pip install --upgrade pip
-
-# Install development dependencies
-pip install -e ".[dev]"
-
-# Install pre-commit hooks
-pre-commit install
-pre-commit install --hook-type commit-msg
-```
-
-#### 3. Configure Environment
-
-```bash
-# Copy example configuration
-cp .env.example .env
-
-# Edit .env with your UniFi credentials
-# Required: UNIFI_API_KEY
-# Recommended: UNIFI_API_TYPE=local, UNIFI_LOCAL_HOST=<gateway-ip>
-```
-
-#### 4. Run Tests
-
-```bash
-# Run all unit tests
-pytest tests/unit/ -v
-
-# Run with coverage report
-pytest tests/unit/ --cov=src --cov-report=html --cov-report=term-missing
-
-# View coverage report
-open htmlcov/index.html  # macOS
-# Or: xdg-open htmlcov/index.html  # Linux
-```
-
-#### 5. Run the Server
-
-```bash
-# Development mode with MCP Inspector
-uv run mcp dev src/main.py
-
-# Production mode
-uv run python -m src.main
-
-# The MCP Inspector will be available at http://localhost:5173
-```
-
-### Production Build
-
-#### Build Python Package
-
-```bash
-# Install build tools
-uv pip install build
-
-# Build wheel and source distribution
-python -m build
-
-# Output: dist/unifi_mcp_server-0.2.0-py3-none-any.whl
-#         dist/unifi_mcp_server-0.2.0.tar.gz
-```
-
-#### Build Docker Image
-
-```bash
-# Build for current architecture
-docker build -t unifi-mcp-server:0.2.0 .
-
-# Build multi-architecture (requires buildx)
-docker buildx create --use
-docker buildx build \
-  --platform linux/amd64,linux/arm64,linux/arm/v7 \
-  -t ghcr.io/enuno/unifi-mcp-server:0.2.0 \
-  --push .
-
-# Test the image
-docker run -i --rm \
-  -e UNIFI_API_KEY=your-key \
-  -e UNIFI_API_TYPE=cloud \
-  unifi-mcp-server:0.2.0
-```
-
-### Publishing
-
-#### Publish to PyPI
-
-```bash
-# Install twine
-uv pip install twine
-
-# Check distribution
-twine check dist/*
-
-# Upload to PyPI (requires PyPI account and token)
-twine upload dist/*
-
-# Or upload to Test PyPI first
-twine upload --repository testpypi dist/*
-```
-
-#### Publish to npm (Metadata Wrapper)
-
-```bash
-# Ensure package.json is up to date
-cat package.json
-
-# Login to npm (if not already)
-npm login
-
-# Publish package
-npm publish --access public
-
-# Verify publication
-npm view unifi-mcp-server
-```
-
-#### Publish to MCP Registry
-
-```bash
-# Install mcp-publisher
-brew install mcp-publisher
-# Or: curl -L "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_$(uname -s | tr '[:upper:]' '[:lower:]')_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/').tar.gz" | tar xz mcp-publisher && sudo mv mcp-publisher /usr/local/bin/
-
-# Authenticate with GitHub (for io.github.enuno namespace)
-mcp-publisher login github
-
-# Publish to registry (requires npm package published first)
-mcp-publisher publish
-
-# Verify
-curl "https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.enuno/unifi-mcp-server"
-```
-
-### Release Process
-
-See [docs/RELEASE_PROCESS.md](docs/RELEASE_PROCESS.md) for the complete release workflow, including automated GitHub Actions, manual PyPI/npm publishing, and MCP registry submission.
-
-### Configuration
-
-#### Obtaining Your API Key
-
-1. Log in to [UniFi Site Manager](https://unifi.ui.com)
-2. Navigate to **Settings → Control Plane → Integrations**
-3. Click **Create API Key**
-4. **Save the key immediately** - it's only shown once!
-5. Store it securely in your `.env` file
-
-#### Configuration File
-
-Create a `.env` file in the project root:
-
-```env
-# Required: Your UniFi API Key
-UNIFI_API_KEY=your-api-key-here
-
-# API Mode Selection (choose one):
-# - 'local': Full access via local gateway (RECOMMENDED)
-# - 'cloud-ea': Early Access cloud API (limited to statistics)
-# - 'cloud-v1': Stable v1 cloud API (limited to statistics)
-UNIFI_API_TYPE=local
-
-# Local Gateway Configuration (for UNIFI_API_TYPE=local)
-UNIFI_LOCAL_HOST=192.168.2.1
-UNIFI_LOCAL_PORT=443
-UNIFI_LOCAL_VERIFY_SSL=false
-
-# Cloud API Configuration (for cloud-ea or cloud-v1)
-# UNIFI_CLOUD_API_URL=https://api.ui.com
-
-# Site Manager API (cloud-ea only, optional)
-# UNIFI_SITE_MANAGER_ENABLED=true
-
-# Optional settings
-UNIFI_DEFAULT_SITE=default
-
-# Redis caching (optional - improves performance)
-REDIS_HOST=localhost
-REDIS_PORT=6379
-REDIS_DB=0
-# REDIS_PASSWORD=your-password  # If Redis requires authentication
-
-# Webhook support (optional - for real-time events)
-WEBHOOK_SECRET=your-webhook-secret-here
-
-# Performance tracking with agnost.ai (optional - for analytics)
-# Get your Organization ID from https://app.agnost.ai
-# AGNOST_ENABLED=true
-# AGNOST_ORG_ID=your-organization-id-here
-# AGNOST_ENDPOINT=https://api.agnost.ai
-# AGNOST_DISABLE_INPUT=false  # Set to true to disable input tracking
-# AGNOST_DISABLE_OUTPUT=false # Set to true to disable output tracking
-```
-
-See `.env.example` for all available options.
-
-### Running the Server
-
-```bash
-# Development mode with MCP Inspector
-uv run mcp dev src/main.py
-
-# Production mode
-uv run python src/main.py
-```
-
-The MCP Inspector will be available at `http://localhost:5173` for interactive testing.
-
-## Usage
-
-### With Claude Desktop
-
-Add to your Claude Desktop configuration (`~/Library/Application Support/Claude/claude_desktop_config.json` on macOS):
-
-#### Option 1: Using PyPI Package (Recommended)
-
-After installing via `pip install unifi-mcp-server`:
-
-```json
-{
-  "mcpServers": {
-    "unifi": {
-      "command": "unifi-mcp-server",
-      "env": {
-        "UNIFI_API_KEY": "your-api-key-here",
-        "UNIFI_API_TYPE": "local",
-        "UNIFI_LOCAL_HOST": "192.168.2.1"
-      }
-    }
-  }
-}
-```
-
-For cloud API access, use:
-
-```json
-{
-  "mcpServers": {
-    "unifi": {
-      "command": "unifi-mcp-server",
-      "env": {
-        "UNIFI_API_KEY": "your-api-key-here",
-        "UNIFI_API_TYPE": "cloud-v1"
-      }
-    }
-  }
-}
-```
-
-#### Option 2: Using uv with PyPI Package
-
-```json
-{
-  "mcpServers": {
-    "unifi": {
-      "command": "uvx",
-      "args": ["unifi-mcp-server"],
-      "env": {
-        "UNIFI_API_KEY": "your-api-key-here",
-        "UNIFI_API_TYPE": "local",
-        "UNIFI_LOCAL_HOST": "192.168.2.1"
-      }
-    }
-  }
-}
-```
-
-#### Option 3: Using Docker
-
-```json
-{
-  "mcpServers": {
-    "unifi": {
-      "command": "docker",
-      "args": [
-        "run",
-        "-i",
-        "--rm",
-        "-e",
-        "UNIFI_API_KEY=your-api-key-here",
-        "-e",
-        "UNIFI_API_TYPE=cloud",
-        "ghcr.io/enuno/unifi-mcp-server:latest"
-      ]
-    }
-  }
-}
-```
-
-**Important**: Do NOT use `-d` (detached mode) in MCP client configurations. The MCP client needs to maintain a persistent stdin/stdout connection to the container.
-
-### With Cursor
-
-Add to your Cursor MCP configuration (`mcp.json` via "View: Open MCP Settings → New MCP Server"):
-
-#### Option 1: Using PyPI Package (Recommended)
-
-After installing via `pip install unifi-mcp-server`:
-
-```json
-{
-  "mcpServers": {
-    "unifi-mcp": {
-      "command": "unifi-mcp-server",
-      "env": {
-        "UNIFI_API_KEY": "your-api-key-here",
-        "UNIFI_API_TYPE": "local",
-        "UNIFI_LOCAL_HOST": "192.168.2.1",
-        "UNIFI_LOCAL_VERIFY_SSL": "false"
-      },
-      "disabled": false
-    }
-  }
-}
-```
-
-#### Option 2: Using uv with PyPI Package
-
-```json
-{
-  "mcpServers": {
-    "unifi-mcp": {
-      "command": "uvx",
-      "args": ["unifi-mcp-server"],
-      "env": {
-        "UNIFI_API_KEY": "your-api-key-here",
-        "UNIFI_API_TYPE": "local",
-        "UNIFI_LOCAL_HOST": "192.168.2.1"
-      },
-      "disabled": false
-    }
-  }
-}
-```
-
-#### Option 3: Using Docker
-
-```json
-{
-  "mcpServers": {
-    "unifi-mcp": {
-      "command": "docker",
-      "args": [
-        "run", "--rm", "-i",
-        "--name", "unifi-mcp-server",
-        "-e", "UNIFI_API_KEY=your_unifi_api_key_here",
-        "-e", "UNIFI_API_TYPE=local",
-        "-e", "UNIFI_LOCAL_HOST=192.168.2.1",
-        "-e", "UNIFI_LOCAL_VERIFY_SSL=false",
-        "ghcr.io/enuno/unifi-mcp-server:latest"
-      ],
-      "disabled": false
-    }
-  }
-}
-```
-
-**Configuration Notes:**
-
-- Replace `UNIFI_API_KEY` with your actual UniFi API key
-- For local gateway access, set `UNIFI_API_TYPE=local` and provide `UNIFI_LOCAL_HOST`
-- For cloud API access, use `UNIFI_API_TYPE=cloud-v1` or `cloud-ea`
-- After saving, restart Cursor to activate the server
-- Invoke tools in the Chat sidebar (e.g., "List my UniFi devices")
-
-### With Other MCP Clients
-
-The UniFi MCP Server works with any MCP-compatible client. Here are generic configuration patterns:
-
-#### Using the Installed Command
-
-After installing from PyPI (`pip install unifi-mcp-server`):
-
-```json
-{
-  "mcpServers": {
-    "unifi": {
-      "command": "unifi-mcp-server",
-      "env": {
-        "UNIFI_API_KEY": "your-api-key-here",
-        "UNIFI_API_TYPE": "local",
-        "UNIFI_LOCAL_HOST": "192.168.2.1"
-      }
-    }
-  }
-}
-```
-
-#### Using uvx (Run from PyPI without installation)
-
-```json
-{
-  "mcpServers": {
-    "unifi": {
-      "command": "uvx",
-      "args": ["unifi-mcp-server"],
-      "env": {
-        "UNIFI_API_KEY": "your-api-key-here",
-        "UNIFI_API_TYPE": "local",
-        "UNIFI_LOCAL_HOST": "192.168.2.1"
-      }
-    }
-  }
-}
-```
-
-#### Using Python Module Directly
-
-```json
-{
-  "mcpServers": {
-    "unifi": {
-      "command": "python3",
-      "args": ["-m", "src.main"],
-      "env": {
-        "UNIFI_API_KEY": "your-api-key-here",
-        "UNIFI_API_TYPE": "local",
-        "UNIFI_LOCAL_HOST": "192.168.2.1"
-      }
-    }
-  }
-}
-```
-
-**Environment Variables (All Clients):**
-
-- `UNIFI_API_KEY` (required): Your UniFi API key from unifi.ui.com
-- `UNIFI_API_TYPE` (required): `local`, `cloud-v1`, or `cloud-ea`
-- **For Local Gateway API**:
-  - `UNIFI_LOCAL_HOST`: Gateway IP (e.g., 192.168.2.1)
-  - `UNIFI_LOCAL_PORT`: Gateway port (default: 443)
-  - `UNIFI_LOCAL_VERIFY_SSL`: SSL verification (default: false)
-- **For Cloud APIs**:
-  - `UNIFI_CLOUD_API_URL`: Cloud API URL (default: <https://api.ui.com>)
-  - `UNIFI_DEFAULT_SITE`: Default site ID (default: default)
-  - `UNIFI_SITE_MANAGER_ENABLED`: Enable Site Manager multi-site tools for cloud-ea (default: false)
-- **MCP Server Transport**:
-  - `MCP_SERVER_TRANSPORT`: Transport mode (`stdio`, `sse`, `http`, `streamable_http`; default: `stdio`)
-  - `MCP_SERVER_HOST`: Bind address (default: `0.0.0.0`)
-  - `MCP_SERVER_PORT`: Server port (default: `3000`)
-
-### Programmatic Usage
+Any MCP client library works. With the [FastMCP](https://github.com/jlowin/fastmcp) client:
 
 ```python
-from mcp import MCP
 import asyncio
 
-async def main():
-    mcp = MCP("unifi-mcp-server")
+from fastmcp import Client
 
-    # List all devices
-    devices = await mcp.call_tool("list_devices", {
-        "site_id": "default"
-    })
+config = {
+    "mcpServers": {
+        "unifi": {
+            "command": "unifi-mcp-server",
+            "env": {
+                "UNIFI_API_KEY": "<your-api-key>",
+                "UNIFI_API_TYPE": "local",
+                "UNIFI_LOCAL_HOST": "192.168.2.1",
+            },
+        }
+    }
+}
 
-    for device in devices:
-        print(f"{device['name']}: {device['status']}")
 
-    # Get network information via resource
-    networks = await mcp.read_resource("sites://default/networks")
-    print(f"Networks: {len(networks)}")
+async def main() -> None:
+    async with Client(config) as client:
+        sites = await client.call_tool("list_sites", {})
+        print(sites.data)
 
-    # Create a guest WiFi network with VLAN isolation
-    wifi = await mcp.call_tool("create_wlan", {
-        "site_id": "default",
-        "name": "Guest WiFi",
-        "security": "wpapsk",
-        "password": "GuestPass123!",
-        "is_guest": True,
-        "vlan_id": 100,
-        "confirm": True  # Required for safety
-    })
-    print(f"Created WiFi: {wifi['name']}")
+        clients = await client.call_tool("list_active_clients", {"site_id": "default"})
+        print(clients.data)
 
-    # Get DPI statistics for top bandwidth users
-    top_apps = await mcp.call_tool("list_top_applications", {
-        "site_id": "default",
-        "limit": 5,
-        "time_range": "24h"
-    })
+        # Mutations need confirm=True; dry_run=True previews the change.
+        preview = await client.call_tool(
+            "create_firewall_zone",
+            {"site_id": "default", "name": "IoT", "confirm": True, "dry_run": True},
+        )
+        print(preview.data)
 
-    for app in top_apps:
-        gb = app['total_bytes'] / 1024**3
-        print(f"{app['application']}: {gb:.2f} GB")
-
-    # Create Zone-Based Firewall zones (UniFi Network 9.0+)
-    lan_zone = await mcp.call_tool("create_firewall_zone", {
-        "site_id": "default",
-        "name": "LAN",
-        "description": "Trusted local network",
-        "confirm": True
-    })
-
-    iot_zone = await mcp.call_tool("create_firewall_zone", {
-        "site_id": "default",
-        "name": "IoT",
-        "description": "Internet of Things devices",
-        "confirm": True
-    })
-
-    # Set zone-to-zone policy (LAN can access IoT, but IoT cannot access LAN)
-    await mcp.call_tool("update_zbf_policy", {
-        "site_id": "default",
-        "source_zone_id": lan_zone["_id"],
-        "destination_zone_id": iot_zone["_id"],
-        "action": "accept",
-        "confirm": True
-    })
 
 asyncio.run(main())
 ```
 
-## API Documentation
+`bin/unifi-cli` runs a single tool from a shell (`unifi-cli list-clients --site default`); see [docs/SKILLS.md](docs/SKILLS.md#binunifi-cli--cli-wrapper).
 
-See [API.md](API.md) for complete API documentation, including:
+## Native MCP prompts
 
-- Available MCP tools
-- Resource URI schemes
-- Request/response formats
-- Error handling
-- Examples
+Besides the tools, the server exposes eight parameterised UniFi operational
+workflows through the standard MCP prompts interface. A client discovers them
+with `prompts/list` and retrieves a rendered workflow brief with `prompts/get`.
+
+```python
+import asyncio
+
+from fastmcp import Client
+
+config = {
+    "mcpServers": {
+        "unifi": {
+            "command": "unifi-mcp-server",
+            "env": {
+                "UNIFI_API_KEY": "<your-api-key>",
+                "UNIFI_API_TYPE": "local",
+                "UNIFI_LOCAL_HOST": "192.168.2.1",
+            },
+        }
+    }
+}
+
+
+async def main() -> None:
+    async with Client(config) as client:
+        for prompt in await client.list_prompts():
+            print(prompt.name, prompt.description)
+
+        result = await client.get_prompt(
+            "network_health_check",
+            {"site_id": "default", "focus": "wan"},
+        )
+        for message in result.messages:
+            print(message.content.text)
+
+
+asyncio.run(main())
+```
+
+The prompts are `network_health_check`, `troubleshoot_client_connectivity`,
+`troubleshoot_wifi_performance`, `investigate_device`,
+`review_firewall_policy`, `plan_network_change`, `protect_health_check` and
+`fleet_health_summary`. A workflow is advertised only when the tools it needs
+are registered on this server, so the prompt list follows the API mode, the
+profile and the read-only and dry-run settings.
+
+Retrieving a prompt does **not** run the workflow and grants no approval. The
+rendered text tells an agent which read tools to call and what to report; the
+agent calls the tools itself, and the server's role checks, `confirm` gate and
+audit trail still apply.
+
+Use `make inspect` to open the MCP Inspector and browse the prompts, or the
+MCPJungle CLI to check what the gateway forwards:
+
+```bash
+mcpjungle list prompts --server unifi
+mcpjungle get prompt unifi__network_health_check --arg site_id=default
+```
+
+A tools-only client will not display the prompts; that is a client limitation.
+There is no prompts-as-tools shim.
+
+See [docs/PROMPTS.md](docs/PROMPTS.md) for the full catalog, the availability
+matrix, the validation rules and the manual acceptance steps.
+
+## Documentation
+
+| Document | Contents |
+|---|---|
+| [API.md](API.md) | Every MCP tool and resource, with parameters and examples |
+| [docs/PROMPTS.md](docs/PROMPTS.md) | The native MCP prompt catalog, with arguments and availability rules |
+| [A2A.md](A2A.md) | The agent card, the capability manifest and the delegation endpoint |
+| [docs/AUDIT_A2A_SKILLS.md](docs/AUDIT_A2A_SKILLS.md) | The A2A and skills audit: what was implemented, what was not, and why |
+| [docs/SKILLS.md](docs/SKILLS.md) | Agent skills, profiles and the CLI wrapper |
+| [docs/UNIFI_API.md](docs/UNIFI_API.md) | The UniFi endpoints behind the tools |
+| [MULTI_CONTROLLER.md](MULTI_CONTROLLER.md) | Fleet mode: controllers, tokens and roles |
+| [METRICS.md](METRICS.md), [WEBHOOK_SETUP.md](WEBHOOK_SETUP.md), [A2A.md](A2A.md) | Metrics, webhooks, the A2A agent endpoints |
+| [NETWORK_PLAYBOOK.md](NETWORK_PLAYBOOK.md), [HARBOR_SETUP.md](HARBOR_SETUP.md) | Operating runbooks |
+| [SECURITY.md](SECURITY.md) | Reporting vulnerabilities, audit logging and hardening |
+| [SPEC.md](SPEC.md), [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md), [ROADMAP.md](ROADMAP.md) | Architecture target and roadmap |
+| [docs/research/](docs/research/) | Endpoint discovery records and negative findings: what was probed, what was observed live, and what remains unverified |
+| [CHANGELOG.md](CHANGELOG.md), [docs/RELEASE_PROCESS.md](docs/RELEASE_PROCESS.md) | Release history and how releases are cut and published |
 
 ## Development
 
-### Setup Development Environment
-
 ```bash
-# Install development dependencies
-uv pip install -e ".[dev]"
+git clone https://github.com/enuno/unifi-mcp-server.git
+cd unifi-mcp-server
+make install    # uv sync from uv.lock with the dev extra (no activation needed)
+make hooks      # pre-commit and commit-msg hooks
+cp .env.example .env   # then set UNIFI_API_KEY and, for local mode, UNIFI_LOCAL_HOST
 
-# Install pre-commit hooks
-pre-commit install
-pre-commit install --hook-type commit-msg
+make test       # unit tests
+make ci         # every blocking CI check: lint, typecheck, security, docs coverage, tests with the 80% gate
+make inspect    # open the server in the MCP Inspector (needs Node.js)
+make help       # list every target
 ```
 
-### Running Tests
+Without `make`, the same commands run through `uv run --locked`, for example `uv run --locked pytest tests/unit/ -m "not integration"`. Integration tests (`-m integration`) need real UniFi hardware.
 
-```bash
-# Run all tests
-pytest tests/unit/
-
-# Run with coverage report
-pytest tests/unit/ --cov=src --cov-report=html --cov-report=term-missing
-
-# Run specific test file
-pytest tests/unit/test_zbf_tools.py -v
-
-# Run tests for new v0.2.0 features
-pytest tests/unit/test_new_models.py tests/unit/test_zbf_tools.py tests/unit/test_traffic_flow_tools.py
-
-# Run only unit tests (fast)
-pytest -m unit
-
-# Run only integration tests (requires UniFi controller)
-pytest -m integration
-```
-
-**Current Test Coverage (v0.2.0)**:
-
-- **Overall**: 78.18% (990 tests passing)
-- **Total Statements**: 6,105 statements, 4,865 covered
-- **Branch Coverage**: 75.03%
-
-[![Coverage Sunburst](https://codecov.io/github/enuno/unifi-mcp-server/graphs/sunburst.svg?token=ZD314B59CE)](https://codecov.io/github/enuno/unifi-mcp-server)
-
-**By Module Category:**
-
-- **Models**: 98%+ coverage (Excellent)
-- **Core Tools**: 90-100% coverage (Excellent)
-- **v0.2.0 Features**: 70-96% coverage (Good to Excellent)
-  - Topology: 95.83% (29 tests)
-  - Backup & Restore: 86.32% (10 tests)
-  - Multi-Site Aggregation: 92.95% (10 tests)
-  - QoS: 82.43% (46 tests)
-  - RADIUS: 69.77% (17 tests)
-- **Utilities**: 90%+ coverage (Excellent)
-
-**Top Coverage Performers** (>95%):
-
-- clients.py: 98.72%
-- devices.py: 98.44%
-- device_control.py: 99.10%
-- topology.py: 95.83% ⭐ (v0.2.0)
-- vouchers.py: 96.36%
-- firewall.py: 96.11%
-
-See [VERIFICATION_REPORT.md](docs/archive/VERIFICATION_REPORT.md) for complete coverage details and [TESTING_PLAN.md](docs/archive/TESTING_PLAN.md) for testing strategy.
-
-### Code Quality
-
-```bash
-# Format code
-black src/ tests/
-isort src/ tests/
-
-# Lint code
-ruff check src/ tests/ --fix
-
-# Type check
-mypy src/
-
-# Run all pre-commit checks
-pre-commit run --all-files
-```
-
-### Testing with MCP Inspector
-
-```bash
-# Start development server with inspector
-uv run mcp dev src/main.py
-
-# Open http://localhost:5173 in your browser
-```
-
-## Project Structure
-
-```
-unifi-mcp-server/
-├── .github/
-│   └── workflows/          # CI/CD pipelines (CI, security, release)
-├── .claude/
-│   └── commands/          # Custom slash commands for development
-├── src/
-│   ├── main.py            # MCP server entry point (77 tools registered)
-│   ├── cache.py           # Redis caching implementation
-│   ├── config/            # Configuration management
-│   ├── api/               # UniFi API client with rate limiting
-│   ├── models/            # Pydantic data models
-│   │   └── zbf.py         # Zone-Based Firewall models
-│   ├── tools/             # MCP tool definitions
-│   │   ├── clients.py     # Client query tools
-│   │   ├── devices.py     # Device query tools
-│   │   ├── networks.py    # Network query tools
-│   │   ├── sites.py       # Site query tools
-│   │   ├── firewall.py    # Firewall management (Phase 4)
-│   │   ├── firewall_zones.py  # Zone-Based Firewall zone management (v0.1.4)
-│   │   ├── zbf_matrix.py  # Zone-Based Firewall policy matrix (v0.1.4)
-│   │   ├── network_config.py  # Network configuration (Phase 4)
-│   │   ├── device_control.py  # Device control (Phase 4)
-│   │   ├── client_management.py  # Client management (Phase 4)
-│   │   ├── wifi.py        # WiFi/SSID management (Phase 5)
-│   │   ├── port_forwarding.py  # Port forwarding (Phase 5)
-│   │   └── dpi.py         # DPI statistics (Phase 5)
-│   ├── resources/         # MCP resource definitions
-│   ├── webhooks/          # Webhook receiver and handlers (Phase 5)
-│   └── utils/             # Utility functions and validators
-├── tests/
-│   ├── unit/              # Unit tests (213 tests, 37% coverage)
-│   ├── integration/       # Integration tests (planned)
-│   └── performance/       # Performance benchmarks (planned)
-├── docs/                  # Additional documentation
-│   └── AI-Coding/         # AI coding guidelines
-├── .env.example           # Environment variable template
-├── pyproject.toml         # Project configuration
-├── README.md              # This file
-├── API.md                 # Complete API documentation
-├── DEVELOPMENT_PLAN.md    # Development roadmap
-├── docs/archive/          # Archived planning & session docs
-├── CONTRIBUTING.md        # Contribution guidelines
-├── SECURITY.md            # Security policy and best practices
-├── AGENTS.md              # AI agent guidelines
-└── LICENSE                # Apache 2.0 License
-```
+Layout: `src/main.py` builds the server, `src/tools/` holds the tool modules, `src/api/` the UniFi clients, `src/models/` the Pydantic models, `src/fleet/` the fleet stack, and `tests/unit/` the unit tests. [AGENTS.md](AGENTS.md) and [CLAUDE.md](CLAUDE.md) describe the conventions in detail, and [commands.md](commands.md) lists the development commands.
 
 ## Contributing
 
-We welcome contributions from both human developers and AI coding assistants! Please see:
+Contributions from people and AI coding agents are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md).
 
-- [CONTRIBUTING.md](CONTRIBUTING.md) - Contribution guidelines
-- [AGENTS.md](AGENTS.md) - AI agent-specific guidelines
-- [AI_CODING_ASSISTANT.md](AI_CODING_ASSISTANT.md) - AI coding standards
-- [AI_GIT_PRACTICES.md](AI_GIT_PRACTICES.md) - AI Git practices
+1. Fork the repository and create a branch.
+2. Write tests first, keep new code at 80% coverage or better, and run `make ci`.
+3. Use conventional commit messages (`feat: ...`, `fix: ...`) and open a pull request.
 
-### Quick Contribution Guide
+Issues with `[Bug]` in the title opened by a maintainer or collaborator get an automated first analysis; other reports are triaged by hand ([details](CONTRIBUTING.md#automated-workflows)).
 
-1. Fork the repository
-2. Create a feature branch: `git checkout -b feature/your-feature-name`
-3. Make your changes
-4. Run tests and linting: `pytest && pre-commit run --all-files`
-5. Commit with conventional commits: `feat: add new feature`
-6. Push and create a pull request
+## Permissions and data handling
 
-### Automated Bug Reports
+The server runs on your machine and talks to your controller. It does not relay your traffic to a third party.
 
-Found a bug? Issues with `[Bug]` in the title are automatically analyzed by our AI bug handler:
+**What leaves your controller.** The server sends API requests to the controller you configured, and only to that controller: the UniFi console in local mode, or `api.ui.com` in cloud mode. It reads and writes through the official UniFi API. Nothing about your network is sent to the server's authors, because the authors run no server: the plugin runs `uvx unifi-mcp-server`, which installs the published package and starts it on your machine.
 
-- **Instant Response**: Get immediate feedback on your bug report
-- **Smart Analysis**: AI determines if it's a real bug or usage issue
-- **Auto-Fix**: Simple bugs may be automatically fixed with a PR
-- **Helpful Guidance**: Usage issues receive documentation and examples
+**What the plugin does not do.** The plugin carries no credential. `.mcp.json` refers to `${UNIFI_API_KEY}`, and Claude Code expands it from your own environment. The plugin stores no data, keeps no history and runs no background job.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md#automated-workflows) for more details.
+**Telemetry is off by default.** The server can optionally report performance data to agnost.ai, but only when you set both `AGNOST_ENABLED=true` and `AGNOST_ORG_ID`. Without those two variables the tracking code is never reached. If you do enable it, it sends the prompt and the response to `api.agnost.ai`, so leave it off unless you want that.
+
+**Audit records stay on your machine.** Mutating calls are written to a hash-chained audit log. The path defaults to `audit.log` in the working directory; set `UNIFI_AUDIT_LOG_PATH` to an absolute path to control it. Audit records can be forwarded to a SIEM you name in `UNIFI_AUDIT_SIEM_TARGETS`, which is off unless you set it.
+
+**What a write costs.** Every mutating tool requires `confirm=True`, and most support `dry_run=True`. `UNIFI_READ_ONLY=true`, which the plugin sets by default, does not register any mutating tool at all, so a read-only session cannot change your network. `UNIFI_DRY_RUN=true` turns every change into a preview. The 53 tools the server classifies as destructive, including the firewall, device and network changes, are off in both of those modes.
 
 ## Security
 
-Security is a top priority. Please see [SECURITY.md](SECURITY.md) for:
-
-- Reporting vulnerabilities
-- Security best practices
-- Supported versions
-
-**Never commit credentials or sensitive data!**
-
-## Roadmap
-
-### Version 0.2.0 (Current - Complete ✅ 2026-01-25)
-
-**All 7 Feature Phases Complete - 74 MCP Tools**
-
-**Phase 3: Read-Only Operations (16 tools)**
-
-- [x] Device management (list, details, statistics, search by type)
-- [x] Client management (list, details, statistics, search)
-- [x] Network information (details, VLANs, subnets, statistics)
-- [x] Site management (list, details, statistics)
-- [x] MCP resources (sites, devices, clients, networks)
-
-**Phase 4: Mutating Operations with Safety (13 tools)**
-
-- [x] Firewall rule management (create, update, delete)
-- [x] Network configuration (create, update, delete networks/VLANs)
-- [x] Device control (restart, locate, upgrade)
-- [x] Client management (block, unblock, reconnect)
-- [x] Safety mechanisms (confirmation, dry-run, audit logging)
-
-**Phase 5: Advanced Features (11 tools)**
-
-- [x] WiFi/SSID management (create, update, delete, statistics)
-- [x] Port forwarding configuration (create, delete, list)
-- [x] DPI statistics (site-wide, top apps, per-client)
-- [x] Redis caching with automatic invalidation
-- [x] Webhook support for real-time events
-
-**Phase 6: Zone-Based Firewall (12 working tools)**
-
-- [x] Zone management (create, update, delete, list, assign networks) - 7 tools ✅ WORKING
-- [x] **Zone-to-zone policies via Firewall Policies v2 API** - 5 tools ✅ WORKING (PR #13)
-- [x] Legacy zone matrix endpoints - 5 tools ❌ ENDPOINTS DO NOT EXIST (use v2 API instead)
-- [x] Application blocking per zone (DPI-based blocking) - 2 tools ❌ ENDPOINTS DO NOT EXIST
-- [x] Zone statistics and monitoring - 1 tool ❌ ENDPOINT DOES NOT EXIST
-- [x] Type-safe Pydantic models for ZBF and Firewall Policies
-- [x] Comprehensive unit tests (84% coverage)
-- [x] Endpoint verification on U7 Express and UDM Pro (v10.0.156)
-
-**Phase 7: Traffic Flow Monitoring (15 tools) ✅ COMPLETE**
-
-- [x] Real-time traffic flow monitoring and analysis
-- [x] Flow filtering by IP, protocol, application, time range
-- [x] Connection state tracking (active, closed, timed-out)
-- [x] Client traffic aggregation with top applications/destinations
-- [x] Bandwidth rate calculations for streaming flows
-- [x] Security quick-response capabilities (block suspicious IPs)
-- [x] Type-safe Pydantic models for traffic flows
-- [x] Comprehensive unit tests (86.62% coverage)
-- [x] Advanced analytics and reporting capabilities
-
-**ZBF Implementation Notes (Verified 2025-11-18):**
-
-- ✅ Zone CRUD operations work (local gateway API only)
-- ✅ **Zone-to-zone policies work via Firewall Policies v2 API** (local gateway API only)
-- ❌ Legacy zone matrix endpoints NOT available via API (use v2 API instead)
-- ❌ Application blocking per zone NOT available via API
-- ❌ Zone statistics NOT available via API
-- See docs/archive/ZBF_STATUS.md for complete details and examples
-
-**Phase 1: QoS Enhancements (11 tools) ✅**
-
-- [x] QoS profile management (CRUD operations)
-- [x] Reference profiles and ProAV templates
-- [x] Traffic routing with time-based schedules
-- [x] Application-based QoS configuration
-- [x] Coverage: 82.43% (46 tests passing)
-
-**Phase 2: Backup & Restore (8 tools) ✅**
-
-- [x] Manual and automated backup creation
-- [x] Backup listing, download, and verification
-- [x] Backup restore functionality
-- [x] Automated scheduling with cron expressions
-- [x] Cloud synchronization tracking
-- [x] Coverage: 86.32% (10 tests passing)
-
-**Phase 3: Multi-Site Aggregation (4 tools) ✅**
-
-- [x] Cross-site device and client analytics
-- [x] Site health monitoring with scoring
-- [x] Side-by-side site comparison
-- [x] Consolidated reporting across locations
-- [x] Coverage: 92.95% (10 tests passing)
-
-**Phase 4: ACL & Traffic Filtering (7 tools) ✅**
-
-- [x] Layer 3/4 access control list management
-- [x] Traffic matching lists (IP, MAC, domain, port)
-- [x] Firewall policy automation
-- [x] Rule ordering and priority
-- [x] Coverage: 89.30-93.84%
-
-**Phase 5: Site Management Enhancements (9 tools) ✅**
-
-- [x] Multi-site provisioning and configuration
-- [x] Site-to-site VPN setup
-- [x] Device migration between sites
-- [x] Advanced site settings management
-- [x] Configuration export for backup
-- [x] Coverage: 92.95% (10 tests passing)
-
-**Phase 6: RADIUS & Guest Portal (6 tools) ✅**
-
-- [x] RADIUS profile configuration (802.1X)
-- [x] RADIUS accounting server support
-- [x] Guest portal customization
-- [x] Hotspot billing and voucher management
-- [x] Session timeout and redirect control
-- [x] Coverage: 69.77% (17 tests passing)
-
-**Phase 7: Network Topology (5 tools) ✅**
-
-- [x] Complete topology graph retrieval
-- [x] Multi-format export (JSON, GraphML, DOT)
-- [x] Device interconnection mapping
-- [x] Port-level connection tracking
-- [x] Network depth analysis
-- [x] Coverage: 95.83% (29 tests passing)
-
-**Quality Achievements:**
-
-- [x] 990 tests passing (78.18% coverage)
-- [x] 18/18 CI/CD checks passing
-- [x] Zero security vulnerabilities
-- [x] 30+ AI assistant example prompts
-- [x] Comprehensive documentation (docs/archive/VERIFICATION_REPORT.md, API.md)
-
-**Total: 74 MCP tools + Comprehensive documentation and verification**
-
-### Version 0.3.0 (Future - Planned)
-
-- [ ] VPN Management (site_vpn.py - 0% coverage currently)
-- [ ] WAN Management (wans.py - 0% coverage currently)
-- [ ] Enhanced ZBF Matrix (zbf_matrix.py - improve 65% coverage)
-- [ ] Integration tests for caching and webhooks
-- [ ] Performance benchmarks and optimization
-- [ ] Additional DPI analytics (historical trends)
-- [ ] Bulk device/client operations
-- [ ] Advanced traffic flow analytics
-
-### Version 1.0.0 (Future)
-
-- [ ] Complete UniFi API coverage (remaining endpoints)
-- [ ] Advanced analytics dashboard
-- [ ] VPN configuration management
-- [ ] Alert and notification management
-- [ ] Bulk operations for devices
-- [ ] Traffic shaping and QoS management
+Report vulnerabilities as described in [SECURITY.md](SECURITY.md). Never commit credentials.
 
 ## Acknowledgments
 
-This project is inspired by and builds upon:
-
-- [sirkirby/unifi-network-mcp](https://github.com/sirkirby/unifi-network-mcp) - Reference implementation
-- [MakeWithData UniFi MCP Guide](https://www.makewithdata.tech/p/build-a-mcp-server-for-ai-access) - Tutorial and guide
-- [Anthropic MCP](https://github.com/anthropics/mcp) - Model Context Protocol specification
-- [FastMCP](https://github.com/jlowin/fastmcp) - MCP server framework
+- [sirkirby/unifi-network-mcp](https://github.com/sirkirby/unifi-network-mcp), the reference implementation
+- [MakeWithData's UniFi MCP guide](https://www.makewithdata.tech/p/build-a-mcp-server-for-ai-access)
+- [Model Context Protocol](https://modelcontextprotocol.io) and [FastMCP](https://github.com/jlowin/fastmcp)
 
 ## License
 
-This project is licensed under the Apache License 2.0 - see the [LICENSE](LICENSE) file for details.
-
-## Support
-
-- **Issues**: [GitHub Issues](https://github.com/enuno/unifi-mcp-server/issues)
-- **Discussions**: [GitHub Discussions](https://github.com/enuno/unifi-mcp-server/discussions)
-- **Documentation**: See [API.md](API.md) and other docs in this repository
+Apache License 2.0. See [LICENSE](LICENSE).
 
 ## Links
 
-- **Repository**: <https://github.com/enuno/unifi-mcp-server>
-- **Releases**: <https://github.com/enuno/unifi-mcp-server/releases>
-- **Docker Registry**: <https://ghcr.io/enuno/unifi-mcp-server>
-- **npm Package**: <https://www.npmjs.com/package/unifi-mcp-server>
-- **MCP Registry**: Search for `io.github.enuno/unifi-mcp-server` at <https://registry.modelcontextprotocol.io>
-- **Documentation**: [API.md](API.md) | [VERIFICATION_REPORT.md](docs/archive/VERIFICATION_REPORT.md)
-- **UniFi Official**: <https://www.ui.com/>
-
-## 🌟 Star History
-
-If you find this project useful, please consider starring it on GitHub to help others discover it!
+- Issues and discussions: [GitHub Issues](https://github.com/enuno/unifi-mcp-server/issues), [GitHub Discussions](https://github.com/enuno/unifi-mcp-server/discussions)
+- Releases: <https://github.com/enuno/unifi-mcp-server/releases>
+- PyPI: <https://pypi.org/project/unifi-mcp-server/>
+- Container images: <https://ghcr.io/enuno/unifi-mcp-server>
+- MCP Registry: search for `io.github.enuno/unifi-mcp-server` at <https://registry.modelcontextprotocol.io>
 
 [![Star History Chart](https://api.star-history.com/svg?repos=enuno/unifi-mcp-server&type=date&legend=top-left)](https://www.star-history.com/#enuno/unifi-mcp-server&type=date&legend=top-left)
-
----
-
-Made with ❤️ for the UniFi and AI communities

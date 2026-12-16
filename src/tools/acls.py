@@ -3,9 +3,16 @@
 from typing import Any
 
 from ..api.client import UniFiClient
-from ..config import APIType, Settings
+from ..config import Settings
 from ..models import ACLRule
-from ..utils import audit_action, get_logger, sanitize_log_message, validate_confirmation
+from ..utils import (
+    audit_action,
+    get_logger,
+    sanitize_log_message,
+    validate_confirmation,
+    validate_site_id,
+)
+from ..utils.tool_kind import read_tool, write_tool
 
 logger = get_logger(__name__)
 
@@ -14,20 +21,11 @@ _VALID_ACTIONS = ("ALLOW", "BLOCK")
 _VALID_TYPES = ("IPV4", "MAC")
 
 
-def _ensure_cloud_api(settings: Settings) -> None:
-    """Raise if the current API type is local — ACL rules are integration-only."""
-    if settings.api_type == APIType.LOCAL:
-        raise NotImplementedError(
-            "ACL rules are only available via the UniFi integration API (cloud). "
-            "Use list_firewall_rules or list_firewall_policies for local gateway access."
-        )
-
-
 def _normalise_action(action: str) -> str:
     upper = action.upper()
     if upper not in _VALID_ACTIONS:
         raise ValueError(
-            f"Invalid action '{action}'. UniFi integration API accepts only " f"{_VALID_ACTIONS}."
+            f"Invalid action '{action}'. UniFi integration API accepts only {_VALID_ACTIONS}."
         )
     return upper
 
@@ -36,14 +34,17 @@ def _normalise_type(type_value: str) -> str:
     upper = type_value.upper()
     if upper not in _VALID_TYPES:
         raise ValueError(
-            f"Invalid type '{type_value}'. UniFi integration API accepts only " f"{_VALID_TYPES}."
+            f"Invalid type '{type_value}'. UniFi integration API accepts only {_VALID_TYPES}."
         )
     return upper
 
 
 def _warn_deprecated(operation: str, deprecated: dict[str, Any]) -> None:
-    """Log a warning when a caller passes parameters that the UniFi integration
-    API no longer accepts. Kept in the signature for backwards compatibility."""
+    """Log a warning when a caller passes deprecated parameters.
+
+    The UniFi integration API no longer accepts these parameters; they are
+    kept in the signature for backwards compatibility.
+    """
     supplied = [name for name, value in deprecated.items() if value is not None]
     if supplied:
         logger.warning(
@@ -54,6 +55,7 @@ def _warn_deprecated(operation: str, deprecated: dict[str, Any]) -> None:
         )
 
 
+@read_tool
 async def list_acl_rules(
     site_id: str,
     settings: Settings,
@@ -73,7 +75,7 @@ async def list_acl_rules(
     Returns:
         List of ACL rules
     """
-    _ensure_cloud_api(settings)
+    site_id = validate_site_id(site_id)
     async with UniFiClient(settings) as client:
         logger.info(sanitize_log_message(f"Listing ACL rules for site {site_id}"))
 
@@ -98,6 +100,7 @@ async def list_acl_rules(
         return [ACLRule(**rule).model_dump() for rule in data]
 
 
+@read_tool
 async def get_acl_rule(site_id: str, acl_rule_id: str, settings: Settings) -> dict:
     """Get details for a specific ACL rule.
 
@@ -109,7 +112,7 @@ async def get_acl_rule(site_id: str, acl_rule_id: str, settings: Settings) -> di
     Returns:
         ACL rule details
     """
-    _ensure_cloud_api(settings)
+    site_id = validate_site_id(site_id)
     async with UniFiClient(settings) as client:
         logger.info(sanitize_log_message(f"Getting ACL rule {acl_rule_id} for site {site_id}"))
 
@@ -125,6 +128,7 @@ async def get_acl_rule(site_id: str, acl_rule_id: str, settings: Settings) -> di
         return ACLRule(**data).model_dump()
 
 
+@write_tool
 async def create_acl_rule(
     site_id: str,
     name: str,
@@ -180,9 +184,9 @@ async def create_acl_rule(
     Returns:
         Created ACL rule
     """
+    site_id = validate_site_id(site_id)
     validate_confirmation(confirm, "create ACL rule", dry_run)
 
-    _ensure_cloud_api(settings)
     normalised_action = _normalise_action(action)
     normalised_type = _normalise_type(type)
 
@@ -242,6 +246,7 @@ async def create_acl_rule(
         return ACLRule(**data).model_dump()
 
 
+@write_tool
 async def update_acl_rule(
     site_id: str,
     acl_rule_id: str,
@@ -295,9 +300,9 @@ async def update_acl_rule(
     Returns:
         Updated ACL rule
     """
+    site_id = validate_site_id(site_id)
     validate_confirmation(confirm, "update ACL rule", dry_run)
 
-    _ensure_cloud_api(settings)
     normalised_action = _normalise_action(action) if action is not None else None
     normalised_type = _normalise_type(type) if type is not None else None
 
@@ -366,6 +371,7 @@ async def update_acl_rule(
         return ACLRule(**data).model_dump()
 
 
+@write_tool
 async def delete_acl_rule(
     site_id: str,
     acl_rule_id: str,
@@ -385,9 +391,9 @@ async def delete_acl_rule(
     Returns:
         Deletion status
     """
+    site_id = validate_site_id(site_id)
     validate_confirmation(confirm, "delete ACL rule", dry_run)
 
-    _ensure_cloud_api(settings)
     async with UniFiClient(settings) as client:
         logger.info(sanitize_log_message(f"Deleting ACL rule {acl_rule_id} for site {site_id}"))
 

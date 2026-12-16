@@ -24,7 +24,15 @@ from typing import Any
 from ..api.client import UniFiClient
 from ..config import APIType, Settings
 from ..models.firewall_group import FirewallGroup, FirewallGroupCreate
-from ..utils import APIError, ResourceNotFoundError, get_logger, log_audit, sanitize_log_message
+from ..utils import (
+    APIError,
+    ResourceNotFoundError,
+    get_logger,
+    log_audit,
+    sanitize_log_message,
+    validate_site_id,
+)
+from ..utils.tool_kind import read_tool, write_tool
 from ..utils.validators import coerce_bool
 
 logger = get_logger(__name__)
@@ -44,9 +52,10 @@ def _ensure_local_api(settings: Settings) -> None:
 
 
 def _endpoint(site_id: str, group_id: str | None = None) -> str:
-    """Build an /ea/sites/... path that the client's auto-translator will
-    rewrite to /proxy/network/api/s/{site}/rest/firewallgroup/... in local
-    mode.
+    """Build the /ea/sites/... path for the firewall groups REST endpoint.
+
+    The client's auto-translator rewrites this to
+    /proxy/network/api/s/{site}/rest/firewallgroup/... in local mode.
     """
     suffix = f"/{group_id}" if group_id else ""
     return f"/ea/sites/{site_id}/rest/firewallgroup{suffix}"
@@ -77,6 +86,7 @@ def _first_or_raise(response: Any, group_id: str) -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 
 
+@read_tool
 async def list_firewall_groups(
     site_id: str,
     settings: Settings,
@@ -93,6 +103,7 @@ async def list_firewall_groups(
     Returns:
         List of firewall group dicts.
     """
+    site_id = validate_site_id(site_id)
     _ensure_local_api(settings)
 
     if group_type is not None and group_type not in _VALID_GROUP_TYPES:
@@ -119,12 +130,14 @@ async def list_firewall_groups(
         return [FirewallGroup(**g).model_dump(by_alias=False) for g in items]
 
 
+@read_tool
 async def get_firewall_group(
     group_id: str,
     site_id: str,
     settings: Settings,
 ) -> dict[str, Any]:
     """Get a single firewall group by id."""
+    site_id = validate_site_id(site_id)
     _ensure_local_api(settings)
 
     async with UniFiClient(settings) as client:
@@ -149,6 +162,7 @@ async def get_firewall_group(
 # --------------------------------------------------------------------------- #
 
 
+@write_tool
 async def create_firewall_group(
     name: str,
     group_type: str,
@@ -171,6 +185,7 @@ async def create_firewall_group(
         confirm: REQUIRED True for mutating operations
         dry_run: Preview without applying
     """
+    site_id = validate_site_id(site_id)
     _ensure_local_api(settings)
 
     if group_type not in _VALID_GROUP_TYPES:
@@ -216,6 +231,7 @@ async def create_firewall_group(
         return FirewallGroup(**data).model_dump(by_alias=False)
 
 
+@write_tool
 async def create_port_group(
     name: str,
     ports: list[str],
@@ -229,6 +245,7 @@ async def create_port_group(
     ``ports`` accepts individual port strings (``"53"``) and ranges
     (``"9000-9010"``).
     """
+    site_id = validate_site_id(site_id)
     return await create_firewall_group(
         name=name,
         group_type="port-group",
@@ -240,6 +257,7 @@ async def create_port_group(
     )
 
 
+@write_tool
 async def create_address_group(
     name: str,
     addresses: list[str],
@@ -249,6 +267,7 @@ async def create_address_group(
     dry_run: bool | str = False,
 ) -> dict[str, Any]:
     """Convenience wrapper to create an IPv4 address-group."""
+    site_id = validate_site_id(site_id)
     return await create_firewall_group(
         name=name,
         group_type="address-group",
@@ -265,6 +284,7 @@ async def create_address_group(
 # --------------------------------------------------------------------------- #
 
 
+@write_tool
 async def update_firewall_group(
     group_id: str,
     site_id: str,
@@ -283,6 +303,7 @@ async def update_firewall_group(
 
     ``group_members`` replaces the existing members entirely when supplied.
     """
+    site_id = validate_site_id(site_id)
     _ensure_local_api(settings)
 
     confirm_bool = coerce_bool(confirm)
@@ -346,6 +367,7 @@ async def update_firewall_group(
 # --------------------------------------------------------------------------- #
 
 
+@write_tool
 async def delete_firewall_group(
     group_id: str,
     site_id: str,
@@ -359,6 +381,7 @@ async def delete_firewall_group(
     firewall policy or legacy rule references it, the UniFi controller will
     reject the delete with an error.
     """
+    site_id = validate_site_id(site_id)
     _ensure_local_api(settings)
 
     confirm_bool = coerce_bool(confirm)

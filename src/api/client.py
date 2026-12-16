@@ -4,11 +4,14 @@ import asyncio
 import json
 import time
 from typing import Any
+from urllib.parse import quote
 from uuid import UUID
 
 import httpx
+from pydantic import ValidationError as PydanticValidationError
 
 from ..config import APIType, Settings
+from ..models.site import SiteReference
 from ..utils import (
     APIError,
     AuthenticationError,
@@ -17,7 +20,10 @@ from ..utils import (
     ResourceNotFoundError,
     get_logger,
     log_api_request,
+    validate_backup_filename,
 )
+from .pool import AuthState, active_pool
+from .tls import httpx_verify, tls_event_hooks
 
 
 class RateLimiter:
@@ -67,26 +73,43 @@ class UniFiClient:
         self.settings = settings
         self.logger = get_logger(__name__, settings.log_level)
 
+        self._authenticated = False
+        self._site_id_cache: dict[str, str] = {}
+        # Cache for site UUID -> internalReference mapping (needed for local API)
+        self._site_uuid_to_name: dict[str, str] = {}
+        # Reverse mapping, for endpoints that key off the UUID instead
+        self._site_name_to_uuid: dict[str, str] = {}
+
+        # Inside a tool call with a connection pool (src/api/pool.py), share the
+        # controller's long-lived HTTP client, rate limiter and circuit breaker.
+        self._pool = active_pool.get()
+        self._connection = self._pool.acquire(settings) if self._pool is not None else None
+        self._pooled = self._connection is not None
+        if self._connection is not None:
+            self.client = self._connection.client
+            if self._connection.rate_limiter is None:
+                from .rate_limit import make_rate_limiter
+
+                # Shared across replicas when Redis is configured.
+                self._connection.rate_limiter = make_rate_limiter(settings, RateLimiter)
+            self.rate_limiter = self._connection.rate_limiter
+            return
+
         # Initialize HTTP client
         # Note: We construct full URLs explicitly in _request() to ensure HTTPS is preserved
         # Using base_url can cause protocol downgrade issues with httpx
         self.client = httpx.AsyncClient(
             headers=settings.get_headers(),
             timeout=settings.request_timeout,
-            verify=settings.verify_ssl,
+            verify=httpx_verify(settings.verify_ssl),
+            event_hooks=tls_event_hooks(settings.tls_server_name),
             follow_redirects=False,  # Prevent HTTP redirects that might downgrade protocol
         )
 
-        # Initialize rate limiter
-        self.rate_limiter = RateLimiter(
-            settings.rate_limit_requests,
-            settings.rate_limit_period,
-        )
+        # Shared across replicas when Redis is configured, as on the pooled path.
+        from .rate_limit import make_rate_limiter
 
-        self._authenticated = False
-        self._site_id_cache: dict[str, str] = {}
-        # Cache for site UUID -> internalReference mapping (needed for local API)
-        self._site_uuid_to_name: dict[str, str] = {}
+        self.rate_limiter = make_rate_limiter(settings, RateLimiter)
 
     async def __aenter__(self) -> "UniFiClient":
         """Async context manager entry."""
@@ -97,7 +120,16 @@ class UniFiClient:
         await self.close()
 
     async def close(self) -> None:
-        """Close the HTTP client."""
+        """Close the HTTP client (or hand a pooled connection back to the pool).
+
+        Idempotent: a pooled client is shared, so it is never closed here, even
+        on a second call after the connection was released.
+        """
+        if self._pooled:
+            if self._connection is not None and self._pool is not None:
+                self._pool.release(self._connection)
+                self._connection = None
+            return
         await self.client.aclose()
 
     @property
@@ -150,7 +182,7 @@ class UniFiClient:
             # Translate UUID to site name if we have the mapping
             site_name = self._site_uuid_to_name.get(site_id, site_id)
             if site_id != site_name:
-                self.logger.debug(f"Translated site ID: {site_id} -> {site_name}")
+                self.logger.debug("Translated site ID to its short-name form")
 
             # Map cloud API paths to local API paths
             # Cloud API uses different endpoint naming than local API
@@ -162,7 +194,7 @@ class UniFiClient:
 
             local_path = path_mapping.get(cloud_path, cloud_path)
             if cloud_path != local_path:
-                self.logger.debug(f"Translated path: {cloud_path} -> {local_path}")
+                self.logger.debug("Translated cloud path to its local form")
 
             return f"/proxy/network/api/s/{site_name}/{local_path}"
 
@@ -173,8 +205,46 @@ class UniFiClient:
             # Translate UUID to site name if we have the mapping
             site_name = self._site_uuid_to_name.get(site_id, site_id)
             if site_id != site_name:
-                self.logger.debug(f"Translated site ID: {site_id} -> {site_name}")
+                self.logger.debug("Translated site ID to its short-name form")
             return f"/proxy/network/api/s/{site_name}/self"
+
+        # Pattern: /proxy/network/v2/api/site/{site_id}/{rest}
+        # The v2 API keys off the site short name and rejects UUIDs with
+        # {"errorCode":404,"message":"Site does not exist"}. Callers normally
+        # hold the UUID that list_sites returns, so translate centrally here
+        # rather than relying on every call site to remember. The lookup is
+        # idempotent -- a short name maps to itself -- so callers that already
+        # normalize are unaffected.
+        match = re.match(r"^(/proxy/network/v2/api/site/)([^/]+)(/.*)?$", endpoint)
+        if match:
+            prefix, site_id, rest = match.groups()
+            site_name = self._site_uuid_to_name.get(site_id, site_id)
+            if site_id != site_name:
+                self.logger.debug("Translated v2 site ID to its short-name form")
+            return f"{prefix}{site_name}{rest or ''}"
+
+        # Pattern: /integration/v1/sites/{site_id}/{rest}, with or without the
+        # /proxy/network prefix already applied.
+        #
+        # This is the mirror image of the v2 case above: the Integration API
+        # keys off the site UUID and rejects short names with
+        # {"code":"api.request.argument-type-mismatch"}, while the legacy and v2
+        # APIs reject the UUID. Callers hold whichever ID they happened to get
+        # from list_sites, so translate centrally rather than making each tool
+        # remember which ID space its endpoint wants. The lookup is idempotent
+        # -- a UUID maps to itself -- so callers already passing the UUID are
+        # unaffected.
+        match = re.match(r"^(?:/proxy/network)?(/integration/v\d+/sites/)([^/]+)(/.*)?$", endpoint)
+        if match:
+            sites_path, site_id, rest = match.groups()
+            site_uuid = self._site_name_to_uuid.get(site_id, site_id)
+            if site_id != site_uuid:
+                # Log that a translation happened, not the identifiers
+                # themselves: sanitize_log_message masks MACs and IPs but
+                # not site UUIDs, and controller-identifying data does not
+                # belong in logs.
+                self.logger.debug("Translated integration site ID to its UUID form")
+            return f"/proxy/network{sites_path}{site_uuid}{rest or ''}"
 
         # If no pattern matches, check if it's already a local endpoint
         if endpoint.startswith("/proxy/network/"):
@@ -189,7 +259,9 @@ class UniFiClient:
             return f"/proxy/network{endpoint}"
 
         # If not recognized, return as-is and log warning
-        self.logger.warning(f"Endpoint does not match known patterns: {endpoint}")
+        self.logger.warning(
+            "Endpoint does not match known translation patterns; passing it through"
+        )
         return endpoint
 
     async def authenticate(self) -> None:
@@ -198,6 +270,15 @@ class UniFiClient:
         Raises:
             AuthenticationError: If authentication fails
         """
+        if self._connection is not None and self._pool is not None:
+            state = self._pool.fresh_auth(self._connection)
+            if state is not None:
+                self._site_uuid_to_name = state.site_uuid_to_name
+                self._site_name_to_uuid = state.site_name_to_uuid
+                self._site_id_cache = state.site_id_cache
+                self._authenticated = True
+                return
+
         try:
             # Test authentication with a simple API call
             # Use appropriate endpoint based on API type
@@ -214,9 +295,6 @@ class UniFiClient:
             if isinstance(response, list):
                 # List response means we got data successfully (local API)
                 self._authenticated = True
-                # Build site UUID -> name mapping for local API
-                if self.settings.api_type == APIType.LOCAL:
-                    self._build_site_uuid_map(response)
             elif isinstance(response, dict):
                 # Dict response - check for success indicators
                 self._authenticated = (
@@ -227,33 +305,104 @@ class UniFiClient:
             else:
                 self._authenticated = False
 
+            # Build site UUID -> name mapping for local API.
+            # /ea/sites arrives either as a bare list or wrapped as {"data": [...]},
+            # depending on how _request normalizes the payload. Accept both, or the
+            # map silently stays empty and every UUID -> site name lookup no-ops.
+            if self.settings.api_type == APIType.LOCAL:
+                sites = self._extract_site_list(response)
+                if sites is not None:
+                    self._build_site_uuid_map(sites)
+
             self.logger.info(
                 f"Successfully authenticated with UniFi API (response type: {type(response).__name__})"
             )
+            if self._authenticated and self._connection is not None:
+                self._connection.auth = AuthState(
+                    site_uuid_to_name=self._site_uuid_to_name,
+                    site_name_to_uuid=self._site_name_to_uuid,
+                    site_id_cache=self._site_id_cache,
+                )
         except Exception as e:
             self.logger.error(f"Authentication failed: {e}")
             raise AuthenticationError(f"Failed to authenticate with UniFi API: {e}") from e
 
-    def _build_site_uuid_map(self, sites: list[dict[str, Any]]) -> None:
-        """Build a mapping of site UUIDs to internal reference names.
+    @staticmethod
+    def _extract_site_list(response: Any) -> list[Any] | None:
+        """Pull the site list out of an /ea/sites response envelope.
 
-        This is required for local API, which uses site names (e.g., 'default')
-        instead of UUIDs in endpoint paths.
+        Envelope handling only: the entries themselves are validated as
+        :class:`SiteReference` in :meth:`_build_site_uuid_map`.
+
+        Args:
+            response: Raw response, either a bare list or ``{"data": [...]}``
+
+        Returns:
+            The list of site entries, or None if the response carries none
+        """
+        if isinstance(response, list):
+            return response
+        if isinstance(response, dict):
+            data = response.get("data")
+            if isinstance(data, list):
+                return data
+        return None
+
+    def _build_site_uuid_map(self, sites: list[Any]) -> None:
+        """Build the site UUID <-> internal reference name mappings.
+
+        Both directions are required for the local API, because its endpoint
+        families disagree on which ID space they accept: the legacy and v2 APIs
+        use site names (e.g. 'default'), while the Integration API uses UUIDs.
+        Entries are validated through :class:`SiteReference`; one malformed
+        entry is skipped rather than failing authentication for every other
+        site.
 
         Args:
             sites: List of site objects from /ea/sites endpoint
         """
         self._site_uuid_to_name.clear()
+        self._site_name_to_uuid.clear()
         for site in sites:
-            if not isinstance(site, dict):
-                self.logger.warning(f"Skipping non-dict site entry: {type(site).__name__}")
+            try:
+                reference = SiteReference.model_validate(site)
+            except PydanticValidationError as exc:
+                self.logger.warning(f"Skipping unparsable site entry: {exc}")
                 continue
-            site_id = site.get("id")
-            internal_ref = site.get("internalReference")
-            if site_id and internal_ref:
-                self._site_uuid_to_name[site_id] = internal_ref
+            if reference.internal_reference:
+                self._site_uuid_to_name[reference.id] = reference.internal_reference
+                self._site_name_to_uuid[reference.internal_reference] = reference.id
 
         self.logger.info(f"Built site UUID mapping: {len(self._site_uuid_to_name)} sites")
+
+    def _retry_or_give_up(self, started_at: float, wait: float, reason: str) -> float:
+        """Decide whether another retry fits inside the wall-clock budget.
+
+        Retries used to be bounded only by attempt count, so one logical
+        request could legitimately burn ``(max_retries + 1) x request_timeout``
+        plus backoff — ~127s at the defaults — and a tool that authenticates
+        first stacks two of those, which is how issue #97's four-minute hangs
+        happen. The budget bounds elapsed time, not attempts.
+
+        Args:
+            started_at: ``time.monotonic()`` captured on the first attempt
+            wait: Seconds the caller intends to sleep before retrying
+            reason: What went wrong, for the giving-up message
+
+        Returns:
+            ``wait``, when the retry (including its sleep) fits the budget
+
+        Raises:
+            NetworkError: When the budget is already spent
+        """
+        budget = self.settings.retry_total_timeout
+        elapsed = time.monotonic() - started_at
+        if elapsed + wait >= budget:
+            raise NetworkError(
+                f"Giving up after {elapsed:.0f}s of retries ({reason}); "
+                f"retry budget is {budget}s (UNIFI_RETRY_TOTAL_TIMEOUT)"
+            )
+        return wait
 
     async def _request(
         self,
@@ -262,6 +411,70 @@ class UniFiClient:
         params: dict[str, Any] | None = None,
         json_data: dict[str, Any] | None = None,
         retry_count: int = 0,
+        started_at: float | None = None,
+    ) -> dict[str, Any]:
+        """Make an HTTP request, through the controller's circuit breaker when pooled.
+
+        The breaker sees one outcome per call (retries included): a
+        ``NetworkError`` counts as the controller being unreachable; any
+        answer, even an error status, counts as reachable.
+        """
+        connection = self._connection
+        if connection is None or retry_count:
+            return await self._send(method, endpoint, params, json_data, retry_count, started_at)
+        connection.breaker.check(connection.label)
+        try:
+            result = await self._send(method, endpoint, params, json_data, 0, started_at)
+        except NetworkError:
+            connection.breaker.record_failure()
+            raise
+        except Exception:
+            connection.breaker.record_success()
+            raise
+        connection.breaker.record_success()
+        return result
+
+    def _parse_success_response(self, response: httpx.Response) -> dict[str, Any]:
+        """Normalize success bodies separately from transport and status handling.
+
+        This isolates the existing response-shape handling from ``_send``'s
+        request, retry, and error-status paths.
+        """
+        try:
+            if response.text and response.text.strip():
+                json_response: dict[str, Any] = response.json()
+
+                # Normalize response format based on API type. Cloud V1 and
+                # local responses wrap records in ``data``; EA may return any
+                # JSON shape directly.
+                if isinstance(json_response, dict) and "data" in json_response:
+                    data = json_response["data"]
+                    api_type = (
+                        self.settings.api_type.value
+                        if hasattr(self.settings.api_type, "value")
+                        else str(self.settings.api_type)
+                    )
+                    self.logger.debug(
+                        f"Normalized {api_type} API response: extracted "
+                        f"{len(data) if isinstance(data, list) else 'N/A'} items"
+                    )
+                    return {"data": data}
+            else:
+                self.logger.debug("Empty response body; returning empty dict")
+                json_response = {}
+            return json_response
+        except (ValueError, json.JSONDecodeError) as e:
+            self.logger.warning(f"Invalid JSON in response: {e}")
+            return {}
+
+    async def _send(
+        self,
+        method: str,
+        endpoint: str,
+        params: dict[str, Any] | None = None,
+        json_data: dict[str, Any] | None = None,
+        retry_count: int = 0,
+        started_at: float | None = None,
     ) -> dict[str, Any]:
         """Make an HTTP request with retries and error handling.
 
@@ -271,6 +484,8 @@ class UniFiClient:
             params: Query parameters
             json_data: JSON request body
             retry_count: Current retry attempt number
+            started_at: Monotonic timestamp of the first attempt, threaded
+                through retries so the total-elapsed budget survives recursion
 
         Returns:
             Response data as dictionary
@@ -280,6 +495,9 @@ class UniFiClient:
             RateLimitError: If rate limit is exceeded
             NetworkError: If network communication fails
         """
+        if started_at is None:
+            started_at = time.monotonic()
+
         # Apply rate limiting
         await self.rate_limiter.acquire()
 
@@ -291,7 +509,7 @@ class UniFiClient:
 
             # ENHANCED LOGGING - Use INFO level to ensure visibility
             if endpoint != translated_endpoint:
-                self.logger.info(f"Endpoint translation: {endpoint} -> {translated_endpoint}")
+                self.logger.info("Endpoint translation applied")
 
             # Construct full URL explicitly to ensure HTTPS protocol is preserved
             # httpx's base_url joining can have issues with protocol handling
@@ -304,10 +522,10 @@ class UniFiClient:
             # CRITICAL: Ensure HTTPS scheme - force replace http:// with https://
             if full_url.startswith("http://"):
                 full_url = full_url.replace("http://", "https://", 1)
-                self.logger.warning(f"Force-corrected HTTP to HTTPS: {full_url}")
+                self.logger.warning("Force-corrected request scheme from HTTP to HTTPS")
 
             # ENHANCED LOGGING - Show actual URL being requested
-            self.logger.info(f"Making {method} request to: {full_url}")
+            self.logger.info(f"Making {method} request")
 
             response = await self.client.request(
                 method=method,
@@ -334,15 +552,27 @@ class UniFiClient:
 
                 # Retry if we haven't exceeded max retries
                 if retry_count < self.settings.max_retries:
+                    self._retry_or_give_up(started_at, retry_after, "rate limited")
                     self.logger.warning(f"Rate limited, retrying after {retry_after}s")
                     await asyncio.sleep(retry_after)
-                    return await self._request(method, endpoint, params, json_data, retry_count + 1)
+                    return await self._request(
+                        method, endpoint, params, json_data, retry_count + 1, started_at
+                    )
 
                 raise RateLimitError(retry_after=retry_after)
 
             # Handle not found
             if response.status_code == 404:
-                raise ResourceNotFoundError("resource", endpoint)
+                error_data = None
+                try:
+                    payload = response.json()
+                    if isinstance(payload, dict):
+                        error_data = payload
+                except (ValueError, json.JSONDecodeError):
+                    # Non-JSON 404 bodies still raise ResourceNotFoundError.
+                    pass
+                # WLAN diagnostics use the structured controller code/message.
+                raise ResourceNotFoundError("resource", endpoint, response_data=error_data)
 
             # Handle authentication errors
             if response.status_code in (401, 403):
@@ -362,46 +592,18 @@ class UniFiClient:
                     response_data=error_data,
                 )
 
-            # Parse response - handle empty responses from local gateway
-            try:
-                if response.text and response.text.strip():
-                    json_response: dict[str, Any] = response.json()
-
-                    # Normalize response format based on API type
-                    # Cloud V1 API returns: {"data": [...], "httpStatusCode": 200, "traceId": "..."}
-                    # Local API returns: {"data": [...], "count": N, "totalCount": N}
-                    # Cloud EA API returns: {...} or [...] directly
-                    if isinstance(json_response, dict) and "data" in json_response:
-                        # Both cloud v1 and local API wrap data in a "data" field
-                        data = json_response["data"]
-                        api_type = (
-                            self.settings.api_type.value
-                            if hasattr(self.settings.api_type, "value")
-                            else str(self.settings.api_type)
-                        )
-                        self.logger.debug(
-                            f"Normalized {api_type} API response: extracted {len(data) if isinstance(data, list) else 'N/A'} items"
-                        )
-                        # Return a normalized dict with data key for consistency across APIs
-                        # Always return a dict[str, Any]
-                        return {"data": data}
-                else:
-                    # Empty response body - treat as success with empty data
-                    self.logger.debug(f"Empty response body for {endpoint}, returning empty dict")
-                    json_response = {}
-                return json_response
-            except (ValueError, json.JSONDecodeError) as e:
-                # Invalid JSON - log and return empty dict for successful status codes
-                self.logger.warning(f"Invalid JSON in response for {endpoint}: {e}")
-                return {}
+            return self._parse_success_response(response)
 
         except httpx.TimeoutException as e:
             # Retry on timeout
             if retry_count < self.settings.max_retries:
                 backoff = self.settings.retry_backoff_factor**retry_count
+                self._retry_or_give_up(started_at, backoff, "request timeouts")
                 self.logger.warning(f"Request timeout, retrying in {backoff}s")
                 await asyncio.sleep(backoff)
-                return await self._request(method, endpoint, params, json_data, retry_count + 1)
+                return await self._request(
+                    method, endpoint, params, json_data, retry_count + 1, started_at
+                )
 
             raise NetworkError(f"Request timeout: {e}") from e
 
@@ -409,9 +611,12 @@ class UniFiClient:
             # Retry on network error
             if retry_count < self.settings.max_retries:
                 backoff = self.settings.retry_backoff_factor**retry_count
+                self._retry_or_give_up(started_at, backoff, "network errors")
                 self.logger.warning(f"Network error, retrying in {backoff}s")
                 await asyncio.sleep(backoff)
-                return await self._request(method, endpoint, params, json_data, retry_count + 1)
+                return await self._request(
+                    method, endpoint, params, json_data, retry_count + 1, started_at
+                )
 
             raise NetworkError(f"Network communication failed: {e}") from e
 
@@ -599,20 +804,24 @@ class UniFiClient:
             List of backup metadata dictionaries
 
         Note:
-            For local API, use: /proxy/network/api/backup/list-backups
-            For cloud API, endpoint may differ
+            For local API: POST /proxy/network/api/s/{site}/cmd/backup
+            with body {"cmd": "list-backups"}
         """
         site_id = await self.resolve_site_id(site_id)
 
-        # For local API
+        # Backups are listed with the backup command, scoped to a site. The
+        # previous site-less GET /api/backup/list-backups had no site context,
+        # so the controller rejected it with api.err.NoSiteContext -- carried
+        # on an HTTP 401, which this client then reported as an
+        # authentication failure. Verified live on Network 10.5.67.
         if self.settings.api_type == APIType.LOCAL:
             site_name = self._site_uuid_to_name.get(site_id, site_id)
-            endpoint = f"/proxy/network/api/backup/list-backups?site={site_name}"
+            endpoint = f"/proxy/network/api/s/{site_name}/cmd/backup"
         else:
             # Cloud API
-            endpoint = f"/ea/sites/{site_id}/backups"
+            endpoint = f"/ea/sites/{site_id}/cmd/backup"
 
-        response = await self.get(endpoint)
+        response = await self.post(endpoint, json_data={"cmd": "list-backups"})
 
         # Handle different response formats
         if isinstance(response, list):
@@ -640,16 +849,32 @@ class UniFiClient:
 
         Note:
             This method downloads the actual backup file content.
-            For local API: /proxy/network/data/backup/{filename}
+            For local API: /proxy/network/dl/autobackup/{filename}
         """
         site_id = await self.resolve_site_id(site_id)
+        backup_filename = validate_backup_filename(backup_filename)
+        safe_name = quote(backup_filename, safe="")
 
         # For local API
         if self.settings.api_type == APIType.LOCAL:
-            endpoint = f"/proxy/network/data/backup/{backup_filename}"
+            # UniFi OS consoles serve backup files from the /dl/ tree, one
+            # directory per kind: automatic backups live in dl/autobackup/
+            # and manual ones in dl/backup/. The old /data/backup/ path
+            # 404s for every backup on a console (issue #281). Verified live
+            # against a UniFi OS console running Network 10.6.109:
+            # GET /proxy/network/dl/autobackup/{filename} returned the
+            # autobackup with the exact size list-backups reports, and
+            # GET /proxy/network/dl/backup/{filename} returned a manual
+            # backup of 7.3 MB, while /proxy/network/data/backup/{filename}
+            # answered 404 for both. The console's own cmd/backup response
+            # names the same tree: {"url": "/dl/backup/10.6.109.unf"}.
+            if backup_filename.startswith("autobackup_"):
+                endpoint = f"/proxy/network/dl/autobackup/{safe_name}"
+            else:
+                endpoint = f"/proxy/network/dl/backup/{safe_name}"
         else:
             # Cloud API
-            endpoint = f"/ea/sites/{site_id}/backups/{backup_filename}/download"
+            endpoint = f"/ea/sites/{site_id}/backups/{safe_name}/download"
 
         # Use direct HTTP client for binary download
         full_url = f"{self.settings.base_url}{endpoint}"
@@ -659,32 +884,68 @@ class UniFiClient:
 
         return response.content
 
+    async def download_bytes(self, endpoint: str, accept: str | None = None) -> bytes:
+        """Download binary content from an authenticated controller path.
+
+        Routed through :meth:`_translate_endpoint` so a caller holding a site
+        UUID still reaches a v2 route that only accepts the site short name.
+
+        Args:
+            endpoint: Absolute API path on the configured controller origin.
+            accept: Value for the ``Accept`` header. Some capture routes are
+                content-negotiated: the console answers ``406 Not Acceptable``
+                unless the request names the media type it wants, and sends no
+                ``Accept`` header of its own on the client's behalf.
+
+        Returns:
+            Raw response content.
+        """
+        full_url = f"{self.settings.base_url}{self._translate_endpoint(endpoint)}"
+        headers = {"Accept": accept} if accept else None
+        response = await self.client.get(full_url, headers=headers)
+        response.raise_for_status()
+        return response.content
+
     async def delete_backup(
         self,
         site_id: str,
         backup_filename: str,
     ) -> dict[str, Any]:
-        """Delete a specific backup file.
+        """Delete a backup file.
 
         Args:
             site_id: Site identifier
             backup_filename: Backup filename to delete
 
         Returns:
-            Deletion confirmation response
+            The controller's response to the delete command
 
         Note:
-            For local API: DELETE /proxy/network/api/backup/delete-backup/{filename}
+            For local API: POST /proxy/network/api/s/{site}/cmd/backup
+            with body {"cmd": "delete-backup", "filename": ...}
+
+            The previous route, DELETE /proxy/network/api/backup/delete-backup/{filename},
+            answered api.err.NoSiteContext on a UniFi OS console: that route
+            needs a site context it never carried. The delete command is the
+            one the backup manager that lists the backups already answers.
         """
         site_id = await self.resolve_site_id(site_id)
+        backup_filename = validate_backup_filename(backup_filename)
 
-        # For local API
         if self.settings.api_type == APIType.LOCAL:
-            endpoint = f"/proxy/network/api/backup/delete-backup/{backup_filename}"
-        else:
-            # Cloud API
-            endpoint = f"/ea/sites/{site_id}/backups/{backup_filename}"
+            # Use site name (e.g., "default") not UUID for local API
+            site_name = self._site_uuid_to_name.get(site_id, site_id)
+            endpoint = f"/proxy/network/api/s/{site_name}/cmd/backup"
+            payload = {"cmd": "delete-backup", "filename": backup_filename}
+            try:
+                return await self.post(endpoint, json_data=payload)
+            except ResourceNotFoundError as e:
+                # Name the backup rather than the route it did not find.
+                raise ResourceNotFoundError("backup", backup_filename) from e
 
+        # Cloud API
+        safe_name = quote(backup_filename, safe="")
+        endpoint = f"/ea/sites/{site_id}/backups/{safe_name}"
         return await self.delete(endpoint)
 
     async def restore_backup(
@@ -778,7 +1039,7 @@ class UniFiClient:
         enabled: bool = True,
         retention_days: int = 30,
         max_backups: int = 10,
-        day_of_week: str | None = None,
+        day_of_week: str | int | None = None,
         day_of_month: int | None = None,
         cloud_backup_enabled: bool = False,
     ) -> dict[str, Any]:
@@ -792,7 +1053,9 @@ class UniFiClient:
             enabled: Whether the schedule is active
             retention_days: Number of days to keep backups
             max_backups: Maximum number of backups to retain
-            day_of_week: Day of week for weekly schedules (e.g. "monday")
+            day_of_week: Day of week for weekly schedules; a day name
+                ("monday") or the tool layer's integer form (0=Monday
+                through 6=Sunday)
             day_of_month: Day of month for monthly schedules (1-28)
             cloud_backup_enabled: Whether to also push backups to cloud storage
 
@@ -800,29 +1063,66 @@ class UniFiClient:
             Schedule configuration response
 
         Note:
-            For local API: PUT /proxy/network/api/s/{site}/rest/backup/schedule
+            For local API: PUT
+            /proxy/network/api/s/{site}/set/setting/auto_backup/{settings_id}
         """
+        # Translate the weekday into a cron day NAME before any network
+        # round-trip. The tool layer documents integers as
+        # 0=Monday..6=Sunday, which is not cron's numbering (cron counts
+        # 0=Sunday) -- and Monday's 0 is falsy, so a bare f-string default
+        # would silently turn Monday into the fallback. Names sidestep both
+        # traps.
+        cron_day_names = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+        if day_of_week is None:
+            cron_dow = "sun"
+        elif isinstance(day_of_week, int):
+            if not 0 <= day_of_week <= 6:
+                raise APIError(
+                    f"day_of_week must be 0 (Monday) through 6 (Sunday), got {day_of_week}"
+                )
+            cron_dow = cron_day_names[day_of_week]
+        else:
+            cron_dow = str(day_of_week).strip().lower()[:3]
+            if cron_dow not in cron_day_names:
+                raise APIError(f"day_of_week must be a weekday name, got {day_of_week!r}")
+
         site_id = await self.resolve_site_id(site_id)
 
-        payload: dict[str, Any] = {
-            "enabled": enabled,
-            "backup_type": backup_type,
-            "frequency": frequency,
-            "time_of_day": time_of_day,
-            "retention_days": retention_days,
-            "max_backups": max_backups,
-            "cloud_backup_enabled": cloud_backup_enabled,
-        }
-        if day_of_week is not None:
-            payload["day_of_week"] = day_of_week
-        if day_of_month is not None:
-            payload["day_of_month"] = day_of_month
+        # The schedule lives in the auto_backup settings section; the
+        # rest/backup/schedule resource this method previously PUT to does
+        # not exist on any controller (api.err.InvalidObject). UniFi OS
+        # consoles do not carry the section at all -- their scheduled
+        # backups are managed at the console level -- so absence is reported
+        # as such rather than written into.
+        current = await self.get_backup_schedule(site_id)
+        settings_id = current.get("_id")
+        if not settings_id:
+            raise APIError(
+                "This controller has no auto_backup settings section, so the "
+                "backup schedule cannot be configured through the Network "
+                "API. UniFi OS consoles manage scheduled backups at the "
+                "console level (existing backups are still visible via "
+                "list_backups)."
+            )
 
+        hour, _, minute = time_of_day.partition(":")
+        cron_map = {
+            "daily": f"{minute or 0} {hour or 0} * * *",
+            "weekly": f"{minute or 0} {hour or 0} * * {cron_dow}",
+            "monthly": f"{minute or 0} {hour or 0} {day_of_month or 1} * *",
+        }
+        payload: dict[str, Any] = {
+            "auto_backup_enabled": enabled,
+            "auto_backup_cron_expr": cron_map.get(frequency, cron_map["daily"]),
+            "auto_backup_max_files": max_backups,
+            "auto_backup_days": retention_days,
+        }
+
+        site_name = self._site_uuid_to_name.get(site_id, site_id)
         if self.settings.api_type == APIType.LOCAL:
-            site_name = self._site_uuid_to_name.get(site_id, site_id)
-            endpoint = f"/proxy/network/api/s/{site_name}/rest/backup/schedule"
+            endpoint = f"/proxy/network/api/s/{site_name}/set/setting/auto_backup/{settings_id}"
         else:
-            endpoint = f"/ea/sites/{site_id}/backup/schedule"
+            endpoint = f"/ea/sites/{site_id}/set/setting/auto_backup/{settings_id}"
 
         return await self.put(endpoint, json_data=payload)
 
@@ -839,18 +1139,112 @@ class UniFiClient:
             Backup schedule configuration, or empty dict if none is configured
 
         Note:
-            For local API: GET /proxy/network/api/s/{site}/rest/backup/schedule
+            For local API: GET
+            /proxy/network/api/s/{site}/get/setting/auto_backup
+
+            UniFi OS consoles (UDM/UCG) do not expose the ``auto_backup``
+            settings section -- the request fails with ``api.err.Invalid`` --
+            but the autobackup schedule still exists, stored inside the
+            ``super_mgmt`` site setting under ``autobackup_*`` field names
+            (verified on UniFi OS 5.1.33 / Network 10.6.106, see issue #190).
+            When the primary section is absent, fall back to ``super_mgmt``
+            and normalize its fields so callers see one shape either way.
         """
         site_id = await self.resolve_site_id(site_id)
 
+        # The schedule is the auto_backup settings section. Absence (or the
+        # api.err.Invalid a UniFi OS console answers with) means scheduled
+        # backups may be managed at the console level, not through this API.
         if self.settings.api_type == APIType.LOCAL:
             site_name = self._site_uuid_to_name.get(site_id, site_id)
-            endpoint = f"/proxy/network/api/s/{site_name}/rest/backup/schedule"
+            endpoint = f"/proxy/network/api/s/{site_name}/get/setting/auto_backup"
         else:
-            endpoint = f"/ea/sites/{site_id}/backup/schedule"
+            site_name = site_id
+            endpoint = f"/ea/sites/{site_id}/get/setting/auto_backup"
 
-        response = await self.get(endpoint)
+        try:
+            response = await self.get(endpoint)
+        except APIError as exc:
+            # Only the controller's "no such setting" answers mean absence;
+            # anything else (500s, validation failures) is a real error the
+            # caller must see, not a console-level-backups condition.
+            message = str(exc)
+            if any(
+                marker in message
+                for marker in ("api.err.Invalid", "api.err.NotFound", "api.err.NoSuchObject")
+            ):
+                if self.settings.api_type == APIType.LOCAL:
+                    return await self._get_backup_schedule_from_super_mgmt(site_name)
+                return {}
+            raise
 
-        if isinstance(response, list):
-            return response[0] if response else {}
-        return response if isinstance(response, dict) else {}
+        items = response if isinstance(response, list) else response.get("data", [])
+        if isinstance(items, list):
+            for item in items:
+                if isinstance(item, dict) and item.get("key") == "auto_backup":
+                    return item
+            return items[0] if items and isinstance(items[0], dict) else {}
+        return items if isinstance(items, dict) else {}
+
+    async def _get_backup_schedule_from_super_mgmt(self, site_name: str) -> dict[str, Any]:
+        """Read the autobackup schedule from the ``super_mgmt`` site setting.
+
+        UniFi OS consoles reject ``get/setting/auto_backup`` with
+        ``api.err.Invalid`` but keep the configured schedule in
+        ``super_mgmt`` under ``autobackup_*`` names. This fallback only runs
+        after the primary section was proven absent, and it only reports a
+        schedule when autobackup fields are actually present -- a super_mgmt
+        response without them means backups really are console-managed.
+
+        Args:
+            site_name: Resolved site short name for the legacy path
+
+        Returns:
+            Schedule normalized to ``auto_backup_*`` field names, or {} when
+            no autobackup configuration exists
+        """
+        endpoint = f"/proxy/network/api/s/{site_name}/get/setting/super_mgmt"
+        try:
+            response = await self.get(endpoint)
+        except APIError as exc:
+            message = str(exc)
+            if any(
+                marker in message
+                for marker in ("api.err.Invalid", "api.err.NotFound", "api.err.NoSuchObject")
+            ):
+                return {}
+            raise
+
+        items = response if isinstance(response, list) else response.get("data", [])
+        candidates: list[Any]
+        if isinstance(items, dict):
+            candidates = [items]
+        elif isinstance(items, list):
+            candidates = [item for item in items if isinstance(item, dict)]
+        else:
+            candidates = []
+
+        # The schedule fields live directly on the super_mgmt object; prefer
+        # an entry that actually carries them, and accept a single-object
+        # envelope otherwise.
+        super_mgmt = next(
+            (item for item in candidates if "autobackup_enabled" in item),
+            candidates[0] if len(candidates) == 1 else None,
+        )
+
+        if not super_mgmt or "autobackup_enabled" not in super_mgmt:
+            return {}
+
+        # Normalize autobackup_* -> auto_backup_* so the tool layer consumes
+        # one field shape regardless of which section answered.
+        normalized: dict[str, Any] = {"key": "auto_backup", "_id": super_mgmt.get("_id", "")}
+        for target, source in (
+            ("auto_backup_enabled", "autobackup_enabled"),
+            ("auto_backup_cron_expr", "autobackup_cron_expr"),
+            ("auto_backup_timezone", "autobackup_timezone"),
+            ("auto_backup_days", "autobackup_days"),
+            ("auto_backup_max_files", "autobackup_max_files"),
+        ):
+            if source in super_mgmt:
+                normalized[target] = super_mgmt[source]
+        return normalized

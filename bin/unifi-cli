@@ -1,0 +1,36 @@
+#!/usr/bin/env sh
+# Thin wrapper — delegates to the unifi-mcp-server CLI module.
+# Usage: unifi-cli <tool-name> [--param value ...]
+# Example: unifi-cli list-clients --site default
+#
+# Required env vars:
+#   UNIFI_API_KEY           API key (Settings > Control Plane > Integrations)
+#   UNIFI_API_TYPE          local | cloud-v1 | cloud-ea  (default: cloud-ea)
+#   UNIFI_LOCAL_HOST        Gateway IP (local mode only)
+#
+# Optional env vars:
+#   UNIFI_DEFAULT_SITE      Default site ID (default: default)
+#   UNIFI_LOCAL_VERIFY_SSL  Verify the console's TLS certificate (default: true)
+#   UNIFI_REQUEST_TIMEOUT   Request timeout in seconds (default: 30)
+#   UNIFI_PROFILE           Load only a tool subset: network | devices | security | system |
+#                           minimal | protect | mobility | innerspace | carrier
+
+set -e
+
+if [ -z "$UNIFI_API_KEY" ]; then
+  echo "Error: UNIFI_API_KEY is not set." >&2
+  echo "  export UNIFI_API_KEY=your-api-key" >&2
+  exit 1
+fi
+
+# Prefer uvx when available (no install required); fall back to the installed CLI.
+if command -v uvx >/dev/null 2>&1; then
+  exec uvx unifi-mcp-server cli "$@"
+elif command -v unifi-mcp-server >/dev/null 2>&1; then
+  exec unifi-mcp-server cli "$@"
+else
+  echo "Error: unifi-mcp-server is not installed." >&2
+  echo "  pip install unifi-mcp-server" >&2
+  echo "  # or: uvx unifi-mcp-server" >&2
+  exit 1
+fi
