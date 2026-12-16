@@ -26,19 +26,22 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@v3
+        uses: github/codeql-action/init@v4
         with:
           languages: ${{ matrix.language }}
           queries: +security-extended,security-and-quality
+          # The vendored third-party skill is byte-exact and signature-bound,
+          # so it cannot be patched in place. See the config for details.
+          config-file: ./.github/codeql/codeql-config.yml
 
       - name: Autobuild
-        uses: github/codeql-action/autobuild@v3
+        uses: github/codeql-action/autobuild@v4
 
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@v3
+        uses: github/codeql-action/analyze@v4
         with:
           category: "/language:${{ matrix.language }}"
 
@@ -47,13 +50,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
-          python-version: '3.10'
-          cache: 'pip'
+          python-version: '3.12'
 
       - name: Install uv
         run: |
@@ -61,35 +63,23 @@ jobs:
           echo "$HOME/.cargo/bin" >> $GITHUB_PATH
 
       - name: Install dependencies
-        run: |
-          uv venv
-          source .venv/bin/activate
-          uv pip install -e ".[dev]"
-
-      - name: Run Safety check
-        run: |
-          source .venv/bin/activate
-          safety check --json --output safety-report.json
-        continue-on-error: true
+        run: uv sync --locked --python 3.12 --extra dev
 
       - name: Run pip-audit
         run: |
           source .venv/bin/activate
-          pip install pip-audit
-          pip-audit --format json --output pip-audit-report.json
-        continue-on-error: true
-
-      - name: Upload Safety report
-        uses: actions/upload-artifact@v4
-        if: always() && hashFiles('safety-report.json') != ''
-        with:
-          name: safety-report
-          path: safety-report.json
-          if-no-files-found: ignore
+          # pip-audit is already in dev deps (installed via uv above); using pip here
+          # would pull in py==1.11.0 via pip's resolver, introducing PYSEC-2022-42969.
+          # PYSEC-2022-42969 / CVE-2022-42969: ReDoS in py's SVN info parsing.
+          # No fix version exists; py is unmaintained. This project does not use SVN,
+          # so the vulnerability is not exploitable here.
+          pip-audit --format json --output pip-audit-report.json \
+            --ignore-vuln PYSEC-2022-42969
 
       - name: Upload pip-audit report
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         if: always() && hashFiles('pip-audit-report.json') != ''
+        continue-on-error: true  # Artifact finalize blips must not fail a clean scan
         with:
           name: pip-audit-report
           path: pip-audit-report.json
@@ -100,25 +90,40 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
-          python-version: '3.10'
+          python-version: '3.12'
 
       - name: Install detect-secrets
         run: pip install detect-secrets
 
       - name: Run detect-secrets scan
+        # Git-tracked files only, like the pre-commit hook: --all-files also
+        # reads untracked runner files such as .git/FETCH_HEAD.
         run: |
-          detect-secrets scan --baseline .secrets.baseline --all-files
-        continue-on-error: true
+          detect-secrets scan --baseline .secrets.baseline
+
+      - name: Fail on new secrets (baseline drift)
+        # `detect-secrets scan` rewrites the baseline in place and always
+        # exits 0, so without this diff-check the job can never fail and new
+        # leaked secrets would pass silently. Any diff here means new
+        # findings were added to the baseline (or the baseline is stale).
+        # -I skips the generated_at timestamp, which every scan rewrites.
+        run: |
+          if ! git diff --exit-code -I '"generated_at":' -- .secrets.baseline; then
+            echo "::error::New potential secrets detected, or .secrets.baseline is out of date."
+            echo "Run 'detect-secrets scan --baseline .secrets.baseline' locally,"
+            echo "audit the findings with 'detect-secrets audit .secrets.baseline', and commit."
+            exit 1
+          fi
 
       - name: TruffleHog OSS
-        uses: trufflesecurity/trufflehog@main
+        uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71 # v3.100.1
         if: github.event_name == 'pull_request'
         with:
           path: ./
@@ -131,12 +136,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
-          python-version: '3.10'
+          python-version: '3.12'
 
       - name: Install uv
         run: |
@@ -144,47 +149,45 @@ jobs:
           echo "$HOME/.cargo/bin" >> $GITHUB_PATH
 
       - name: Install dependencies
-        run: |
-          uv venv
-          source .venv/bin/activate
-          uv pip install -e ".[dev]"
+        run: uv sync --locked --python 3.12 --extra dev
 
       - name: Run Bandit
         run: |
           source .venv/bin/activate
           bandit -r src/ -f json -o bandit-report.json -ll -ii
-        continue-on-error: true
 
       - name: Run Bandit SARIF
         run: |
           source .venv/bin/activate
           pip install bandit[sarif]
           bandit -r src/ -f sarif -o bandit-results.sarif -ll -ii
-        continue-on-error: true
+        continue-on-error: true  # SARIF upload may fail on forks — scan result above is the gate
 
       - name: Upload Bandit SARIF
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         if: always() && hashFiles('bandit-results.sarif') != ''
         with:
           sarif_file: bandit-results.sarif
         continue-on-error: true
 
       - name: Upload Bandit report
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         if: always()
+        continue-on-error: true  # Scan above is the gate; FinalizeArtifact ECONNRESET is not
         with:
           name: bandit-full-report
           path: bandit-report.json
+          if-no-files-found: warn
 
   trivy-scan:
     name: Trivy Security Scanner
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Run Trivy filesystem scan
-        uses: aquasecurity/trivy-action@master
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: 'fs'
           scan-ref: '.'
@@ -193,13 +196,14 @@ jobs:
           severity: 'CRITICAL,HIGH,MEDIUM'
 
       - name: Upload Trivy results to GitHub Security tab
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         if: always()
+        continue-on-error: true  # Report-only; a Security-tab upload blip must not fail the workflow
         with:
           sarif_file: 'trivy-results.sarif'
 
       - name: Run Trivy JSON report
-        uses: aquasecurity/trivy-action@master
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: 'fs'
           scan-ref: '.'
@@ -208,11 +212,13 @@ jobs:
           severity: 'CRITICAL,HIGH,MEDIUM'
 
       - name: Upload Trivy JSON report
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         if: always()
+        continue-on-error: true  # Report-only; artifact finalize blips must not fail the workflow
         with:
           name: trivy-report
           path: trivy-report.json
+          if-no-files-found: warn
 
   docker-scan:
     name: Docker Image Security Scan
@@ -220,13 +226,13 @@ jobs:
     if: github.event_name != 'schedule'
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Build Docker image
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@v7
         with:
           context: .
           load: true
@@ -236,7 +242,7 @@ jobs:
         continue-on-error: true
 
       - name: Run Trivy on Docker image
-        uses: aquasecurity/trivy-action@master
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         if: success()
         with:
           image-ref: 'unifi-mcp-server:scan'
@@ -245,8 +251,19 @@ jobs:
           severity: 'CRITICAL,HIGH'
         continue-on-error: true
 
+      # The same check as the release workflow's blocking gate, printed as a
+      # table, so a pull request shows what would stop the next release.
+      - name: Show Trivy findings the release gate blocks on
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        if: success()
+        with:
+          image-ref: 'unifi-mcp-server:scan'
+          format: table
+          severity: 'CRITICAL,HIGH'
+        continue-on-error: true
+
       - name: Upload Trivy Docker scan results
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         if: always()
         with:
           sarif_file: 'trivy-docker-results.sarif'
@@ -257,7 +274,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install OSV Scanner
         run: |
@@ -270,7 +287,7 @@ jobs:
         continue-on-error: true
 
       - name: Upload OSV Scanner results
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         if: always() && hashFiles('osv-results.sarif') != ''
         with:
           sarif_file: osv-results.sarif
@@ -284,24 +301,34 @@ jobs:
     steps:
       - name: Check scan results
         run: |
-          echo "CodeQL: ${{ needs.codeql.result }}"
-          echo "Dependency Scan: ${{ needs.dependency-scan.result }}"
-          echo "Secret Scanning: ${{ needs.secret-scanning.result }}"
-          echo "Bandit: ${{ needs.bandit-scan.result }}"
-          echo "Trivy: ${{ needs.trivy-scan.result }}"
-          echo "Docker Scan: ${{ needs.docker-scan.result }}"
-          echo "OSV Scanner: ${{ needs.osv-scanner.result }}"
+          echo "CodeQL:           ${{ needs.codeql.result }}"
+          echo "Dependency Scan:  ${{ needs.dependency-scan.result }}"
+          echo "Secret Scanning:  ${{ needs.secret-scanning.result }}"
+          echo "Bandit:           ${{ needs.bandit-scan.result }}"
+          echo "Trivy FS:         ${{ needs.trivy-scan.result }}"
+          echo "Docker Scan:      ${{ needs.docker-scan.result }}"
+          echo "OSV Scanner:      ${{ needs.osv-scanner.result }}"
 
       - name: Create security summary
         run: |
           echo "## Security Scan Summary" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo "| Scanner | Status |" >> $GITHUB_STEP_SUMMARY
-          echo "|---------|--------|" >> $GITHUB_STEP_SUMMARY
-          echo "| CodeQL | ${{ needs.codeql.result }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| Dependency Scan | ${{ needs.dependency-scan.result }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| Secret Scanning | ${{ needs.secret-scanning.result }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| Bandit | ${{ needs.bandit-scan.result }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| Trivy FS | ${{ needs.trivy-scan.result }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| Docker Scan | ${{ needs.docker-scan.result }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| OSV Scanner | ${{ needs.osv-scanner.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Scanner | Status | Blocking? |" >> $GITHUB_STEP_SUMMARY
+          echo "|---------|--------|-----------|" >> $GITHUB_STEP_SUMMARY
+          echo "| CodeQL | ${{ needs.codeql.result }} | ✅ Yes |" >> $GITHUB_STEP_SUMMARY
+          echo "| Dependency Scan (pip-audit) | ${{ needs.dependency-scan.result }} | ✅ Yes |" >> $GITHUB_STEP_SUMMARY
+          echo "| Secret Scanning | ${{ needs.secret-scanning.result }} | ✅ Yes |" >> $GITHUB_STEP_SUMMARY
+          echo "| Bandit SAST | ${{ needs.bandit-scan.result }} | ✅ Yes |" >> $GITHUB_STEP_SUMMARY
+          echo "| Trivy FS | ${{ needs.trivy-scan.result }} | ⚠️ Report only |" >> $GITHUB_STEP_SUMMARY
+          echo "| Docker Scan | ${{ needs.docker-scan.result }} | ⚠️ Report only |" >> $GITHUB_STEP_SUMMARY
+          echo "| OSV Scanner | ${{ needs.osv-scanner.result }} | ⚠️ Report only |" >> $GITHUB_STEP_SUMMARY
+
+      - name: Fail if any blocking security scan failed
+        if: |
+          needs.codeql.result == 'failure' ||
+          needs.dependency-scan.result == 'failure' ||
+          needs.secret-scanning.result == 'failure' ||
+          needs.bandit-scan.result == 'failure'
+        run: |
+          echo "One or more blocking security scans failed. Merge blocked."
+          exit 1

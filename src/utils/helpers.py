@@ -1,8 +1,19 @@
 """Helper utility functions for UniFi MCP Server."""
 
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
+
+# Surfaced by the statistics tools (dpi.py, diagnostics.py) whenever a
+# history comes back empty. UniFi Network 11 replaces the statistics engine
+# and resets historical data, so an empty series immediately after the
+# upgrade is the expected consequence of the engine change — not evidence
+# of an outage or a broken tool (DEVELOPMENT_PLAN.md §4 Phase 8, N3).
+STATISTICS_RESET_NOTE = (
+    "An empty statistics history immediately after a UniFi Network 11 upgrade "
+    "is the expected consequence of the statistics-engine change, not evidence "
+    "of an outage or a broken tool; series re-accrue from the upgrade onward."
+)
 
 
 def get_timestamp() -> int:
@@ -20,7 +31,7 @@ def get_iso_timestamp() -> str:
     Returns:
         ISO formatted timestamp string
     """
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def format_uptime(uptime_seconds: int) -> str:
@@ -97,6 +108,46 @@ def sanitize_dict(data: dict[str, Any], exclude_keys: list[str] | None = None) -
         exclude_keys = ["password", "api_key", "secret", "token", "x_api_key", "x-api-key"]
 
     return {k: v for k, v in data.items() if k.lower() not in [e.lower() for e in exclude_keys]}
+
+
+def first_response_item(response: Any) -> dict[str, Any]:
+    """Return the first object from a UniFi API response payload.
+
+    UniFi wraps most write responses as ``{"meta": ..., "data": [obj]}``, but
+    returns ``{"data": []}`` when it accepts a request without echoing the
+    stored object back. Indexing ``[0]`` directly raises ``IndexError`` on that
+    empty-list case -- and because it happens while parsing the reply to a write
+    that was already sent, the caller cannot tell whether the write landed.
+
+    Note that ``response.get("data", [{}])[0]`` does not protect against this:
+    the default only applies when the key is absent, not when it is an empty
+    list.
+
+    Args:
+        response: Raw response — a bare list, a ``data``-wrapped dict
+            (where ``data`` may be a list or, on some routes, a single
+            object), or any non-dict reply
+
+    Returns:
+        The first item, or an empty dict when the payload carries none
+    """
+    if isinstance(response, list):
+        items: Any = response
+    elif isinstance(response, dict):
+        items = response.get("data", [])
+        if isinstance(items, dict):
+            # Some routes wrap a single object rather than a list of one.
+            return items
+    else:
+        # None or a scalar (unexpected but possible on odd controller
+        # replies) must not raise mid-parse after the write already landed.
+        return {}
+
+    if not isinstance(items, list) or not items:
+        return {}
+
+    first = items[0]
+    return first if isinstance(first, dict) else {}
 
 
 def merge_dicts(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:

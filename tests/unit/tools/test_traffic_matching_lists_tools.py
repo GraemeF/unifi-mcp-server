@@ -62,7 +62,7 @@ async def test_list_traffic_matching_lists_success(mock_settings):
         mock_client.resolve_site_id = AsyncMock(return_value="default")
         mock_client.get = AsyncMock(return_value=mock_response)
         mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-        mock_client.__aexit__ = AsyncMock()
+        mock_client.__aexit__ = AsyncMock(return_value=False)  # a truthy value would swallow errors
         mock_client_class.return_value = mock_client
 
         result = await list_traffic_matching_lists("default", mock_settings)
@@ -90,7 +90,7 @@ async def test_list_traffic_matching_lists_pagination(mock_settings):
         mock_client.resolve_site_id = AsyncMock(return_value="default")
         mock_client.get = AsyncMock(return_value=mock_response)
         mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-        mock_client.__aexit__ = AsyncMock()
+        mock_client.__aexit__ = AsyncMock(return_value=False)  # a truthy value would swallow errors
         mock_client_class.return_value = mock_client
 
         result = await list_traffic_matching_lists("default", mock_settings, limit=5, offset=2)
@@ -110,7 +110,7 @@ async def test_list_traffic_matching_lists_empty(mock_settings):
         mock_client.resolve_site_id = AsyncMock(return_value="default")
         mock_client.get = AsyncMock(return_value=mock_response)
         mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-        mock_client.__aexit__ = AsyncMock()
+        mock_client.__aexit__ = AsyncMock(return_value=False)  # a truthy value would swallow errors
         mock_client_class.return_value = mock_client
 
         result = await list_traffic_matching_lists("default", mock_settings)
@@ -136,7 +136,7 @@ async def test_get_traffic_matching_list_success(mock_settings):
         mock_client.resolve_site_id = AsyncMock(return_value="default")
         mock_client.get = AsyncMock(return_value=mock_response)
         mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-        mock_client.__aexit__ = AsyncMock()
+        mock_client.__aexit__ = AsyncMock(return_value=False)  # a truthy value would swallow errors
         mock_client_class.return_value = mock_client
 
         result = await get_traffic_matching_list("default", "tml-1", mock_settings)
@@ -161,7 +161,7 @@ async def test_get_traffic_matching_list_direct_response(mock_settings):
         mock_client.resolve_site_id = AsyncMock(return_value="default")
         mock_client.get = AsyncMock(return_value=mock_response)
         mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-        mock_client.__aexit__ = AsyncMock()
+        mock_client.__aexit__ = AsyncMock(return_value=False)  # a truthy value would swallow errors
         mock_client_class.return_value = mock_client
 
         result = await get_traffic_matching_list("default", "tml-1", mock_settings)
@@ -203,7 +203,9 @@ async def test_create_traffic_matching_list_success(mock_settings):
             mock_client.resolve_site_id = AsyncMock(return_value="default")
             mock_client.post = AsyncMock(return_value=mock_response)
             mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-            mock_client.__aexit__ = AsyncMock()
+            mock_client.__aexit__ = AsyncMock(
+                return_value=False
+            )  # a truthy value would swallow errors
             mock_client_class.return_value = mock_client
 
             result = await create_traffic_matching_list(
@@ -218,6 +220,19 @@ async def test_create_traffic_matching_list_success(mock_settings):
             assert result["_id"] == "tml-new"
             assert result["name"] == "New Port List"
             mock_client.post.assert_called_once()
+
+            # The payload carries the API's item objects, and only the
+            # fields an item uses — the controller rejects an unused one
+            # ("Unknown request body property '$.items[0].start'").
+            body = mock_client.post.call_args.kwargs["json_data"]
+            assert body["items"] == [
+                {"type": "PORT_NUMBER", "value": 22},
+                {"type": "PORT_NUMBER", "value": 80},
+                {"type": "PORT_NUMBER", "value": 443},
+            ]
+            for item in body["items"]:
+                assert "start" not in item
+                assert "stop" not in item
 
 
 @pytest.mark.asyncio
@@ -306,7 +321,9 @@ async def test_update_traffic_matching_list_success(mock_settings):
             mock_client.get = AsyncMock(return_value=mock_get_response)
             mock_client.put = AsyncMock(return_value=mock_put_response)
             mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-            mock_client.__aexit__ = AsyncMock()
+            mock_client.__aexit__ = AsyncMock(
+                return_value=False
+            )  # a truthy value would swallow errors
             mock_client_class.return_value = mock_client
 
             result = await update_traffic_matching_list(
@@ -323,19 +340,283 @@ async def test_update_traffic_matching_list_success(mock_settings):
 
 
 @pytest.mark.asyncio
+async def test_update_traffic_matching_list_sends_object_items(mock_settings):
+    """The update payload carries the API's object shape, not bare strings."""
+    mock_get_response = {
+        "data": {
+            "_id": "tml-1",
+            "type": "PORTS",
+            "name": "Old Name",
+            "items": [{"type": "PORT_NUMBER", "value": 80}],
+        }
+    }
+    mock_put_response = {
+        "data": {
+            "_id": "tml-1",
+            "type": "PORTS",
+            "name": "Old Name",
+            "items": [{"type": "PORT_NUMBER", "value": 443}],
+        }
+    }
+
+    with patch("src.tools.traffic_matching_lists.UniFiClient") as mock_client_class:
+        with patch("src.tools.traffic_matching_lists.log_audit"):
+            mock_client = AsyncMock()
+            mock_client.authenticate = AsyncMock()
+            mock_client.get = AsyncMock(return_value=mock_get_response)
+            mock_client.put = AsyncMock(return_value=mock_put_response)
+            mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+            mock_client.__aexit__ = AsyncMock(
+                return_value=False
+            )  # a truthy value would swallow errors
+            mock_client_class.return_value = mock_client
+
+            await update_traffic_matching_list(
+                "default",
+                "tml-1",
+                mock_settings,
+                items=["443"],
+                confirm=True,
+            )
+
+            body = mock_client.put.call_args.kwargs["json_data"]
+            assert body["items"] == [{"type": "PORT_NUMBER", "value": 443}]
+
+
+@pytest.mark.asyncio
+async def test_update_traffic_matching_list_sends_only_writable_fields(mock_settings):
+    """The body carries type, name and items — and nothing else.
+
+    The controller rejects a body that repeats the list it read:
+    "Unknown request body property '$.id'".
+    """
+    mock_get_response = {
+        "data": {
+            "_id": "tml-1",
+            "type": "PORTS",
+            "name": "Old Name",
+            "items": [{"type": "PORT_NUMBER", "value": 80}],
+            "site_id": "default",
+        }
+    }
+    mock_put_response = {"data": dict(mock_get_response["data"])}
+
+    with patch("src.tools.traffic_matching_lists.UniFiClient") as mock_client_class:
+        with patch("src.tools.traffic_matching_lists.log_audit"):
+            mock_client = AsyncMock()
+            mock_client.authenticate = AsyncMock()
+            mock_client.get = AsyncMock(return_value=mock_get_response)
+            mock_client.put = AsyncMock(return_value=mock_put_response)
+            mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+            mock_client.__aexit__ = AsyncMock(
+                return_value=False
+            )  # a truthy value would swallow errors
+            mock_client_class.return_value = mock_client
+
+            await update_traffic_matching_list(
+                "default",
+                "tml-1",
+                mock_settings,
+                name="New Name",
+                confirm=True,
+            )
+
+            body = mock_client.put.call_args.kwargs["json_data"]
+            assert set(body) == {"type", "name", "items"}
+            assert body["type"] == "PORTS"
+            assert body["name"] == "New Name"
+            assert body["items"] == [{"type": "PORT_NUMBER", "value": 80}]
+
+
+@pytest.mark.asyncio
+async def test_create_traffic_matching_list_rejects_bad_items(mock_settings):
+    """An item the list type cannot take is refused before any request."""
+    with patch("src.tools.traffic_matching_lists.UniFiClient") as mock_client_class:
+        with patch("src.tools.traffic_matching_lists.log_audit"):
+            mock_client = AsyncMock()
+            mock_client.authenticate = AsyncMock()
+            mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+            mock_client.__aexit__ = AsyncMock(
+                return_value=False
+            )  # a truthy value would swallow errors
+            mock_client_class.return_value = mock_client
+
+            with pytest.raises(ValidationError, match="not valid"):
+                await create_traffic_matching_list(
+                    "default",
+                    "IPV6_ADDRESSES",
+                    "Web",
+                    ["2001:db8::1-2001:db8::10"],
+                    mock_settings,
+                    confirm=True,
+                )
+
+            mock_client.post.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_update_traffic_matching_list_rejects_bad_items(mock_settings):
+    """An item the list type cannot take is refused before any request."""
+    mock_get_response = {
+        "data": {
+            "_id": "tml-1",
+            "type": "IPV6_ADDRESSES",
+            "name": "Old Name",
+            "items": [{"type": "IP_ADDRESS", "value": "2001:db8::1"}],
+        }
+    }
+
+    with patch("src.tools.traffic_matching_lists.UniFiClient") as mock_client_class:
+        with patch("src.tools.traffic_matching_lists.log_audit"):
+            mock_client = AsyncMock()
+            mock_client.authenticate = AsyncMock()
+            mock_client.get = AsyncMock(return_value=mock_get_response)
+            mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+            mock_client.__aexit__ = AsyncMock(
+                return_value=False
+            )  # a truthy value would swallow errors
+            mock_client_class.return_value = mock_client
+
+            with pytest.raises(ValidationError, match="not valid"):
+                await update_traffic_matching_list(
+                    "default",
+                    "tml-1",
+                    mock_settings,
+                    items=["2001:db8::1-2001:db8::10"],
+                    confirm=True,
+                )
+
+            mock_client.put.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_update_traffic_matching_list_dry_run(mock_settings):
+    """The preview shows the body the call would send.
+
+    The dry run returns before the client is opened: no request may
+    reach the controller on a dry run (AGENTS.md). A field the caller
+    did not set is kept as the list has it, and is reported as null.
+    """
+    with patch("src.tools.traffic_matching_lists.log_audit"):
+        with patch("src.tools.traffic_matching_lists.UniFiClient") as mock_client_class:
+            result = await update_traffic_matching_list(
+                "default",
+                "tml-1",
+                mock_settings,
+                list_type="PORTS",
+                name="Updated Name",
+                items=["443"],
+                confirm=True,
+                dry_run=True,
+            )
+
+            assert result["dry_run"] is True
+            assert result["would_update"]["name"] == "Updated Name"
+            assert result["would_update"]["type"] == "PORTS"
+            assert result["would_update"]["items"] == [{"type": "PORT_NUMBER", "value": 443}]
+            # No client was opened, so no request reached the controller.
+            mock_client_class.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_update_traffic_matching_list_dry_run_rejects_what_the_write_rejects(
+    mock_settings,
+):
+    """A dry run must not accept items the real call refuses."""
+    with patch("src.tools.traffic_matching_lists.log_audit"):
+        with patch("src.tools.traffic_matching_lists.UniFiClient") as mock_client_class:
+            with pytest.raises(ValidationError):
+                await update_traffic_matching_list(
+                    "default",
+                    "tml-1",
+                    mock_settings,
+                    list_type="PORTS",
+                    items=["70000"],
+                    confirm=True,
+                    dry_run=True,
+                )
+
+            mock_client_class.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_update_traffic_matching_list_dry_run_without_a_list_type(mock_settings):
+    """Without a type the items are checked against every type."""
     with patch("src.tools.traffic_matching_lists.log_audit"):
         result = await update_traffic_matching_list(
             "default",
             "tml-1",
             mock_settings,
             name="Updated Name",
+            items=["443"],
             confirm=True,
             dry_run=True,
         )
 
-        assert result["dry_run"] is True
-        assert result["would_update"]["name"] == "Updated Name"
+        assert result["would_update"]["type"] is None
+        assert result["would_update"]["items"] == ["443"]
+
+
+@pytest.mark.asyncio
+async def test_update_traffic_matching_list_dry_run_rejects_items_no_type_takes(
+    mock_settings,
+):
+    """A port out of range is no list type's item.
+
+    A SUBNET item would be refused by a PORTS list but taken by an
+    address list, so it cannot stand for an item no type takes.
+    """
+    with patch("src.tools.traffic_matching_lists.log_audit"):
+        with pytest.raises(ValidationError, match="not valid for any list type"):
+            await update_traffic_matching_list(
+                "default",
+                "tml-1",
+                mock_settings,
+                items=[{"type": "PORT_NUMBER", "value": 70000}],
+                confirm=True,
+                dry_run=True,
+            )
+
+
+@pytest.mark.asyncio
+async def test_update_traffic_matching_list_refuses_items_it_cannot_send_back(
+    mock_settings,
+):
+    """The list's own items are held to the write path's constraints.
+
+    A controller that reports a port outside the documented range is
+    readable, but sending that port back is refused with a message that
+    names the list, rather than with the controller's own rejection.
+    """
+    existing = {
+        "data": {
+            "_id": "tml-1",
+            "type": "PORTS",
+            "name": "Web Ports",
+            "items": ["70000"],
+        }
+    }
+
+    with patch("src.tools.traffic_matching_lists.log_audit"):
+        with patch("src.tools.traffic_matching_lists.UniFiClient") as mock_client_class:
+            mock_client = AsyncMock()
+            mock_client.authenticate = AsyncMock()
+            mock_client.resolve_site_id = AsyncMock(return_value="default")
+            mock_client.get = AsyncMock(return_value=existing)
+            mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+            mock_client.__aexit__ = AsyncMock(return_value=False)
+            mock_client_class.return_value = mock_client
+
+            with pytest.raises(ValidationError, match="cannot be sent back"):
+                await update_traffic_matching_list(
+                    "default",
+                    "tml-1",
+                    mock_settings,
+                    name="Updated Name",
+                    confirm=True,
+                )
+
+            mock_client.put.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -417,7 +698,9 @@ async def test_delete_traffic_matching_list_success(mock_settings):
             mock_client.get = AsyncMock(return_value=mock_get_response)
             mock_client.delete = AsyncMock(return_value=mock_delete_response)
             mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-            mock_client.__aexit__ = AsyncMock()
+            mock_client.__aexit__ = AsyncMock(
+                return_value=False
+            )  # a truthy value would swallow errors
             mock_client_class.return_value = mock_client
 
             result = await delete_traffic_matching_list(
@@ -477,3 +760,39 @@ async def test_delete_traffic_matching_list_not_found(mock_settings):
                     mock_settings,
                     confirm=True,
                 )
+
+
+SITE_UUID = "88f7af54-98f8-306a-a1c7-c9349722b1f6"
+
+
+@pytest.fixture
+def local_settings(monkeypatch):
+    from src.config import Settings
+
+    monkeypatch.setenv("UNIFI_API_KEY", "test-api-key")
+    monkeypatch.setenv("UNIFI_API_TYPE", "local")
+    monkeypatch.setenv("UNIFI_LOCAL_HOST", "192.168.2.1")
+    return Settings()
+
+
+@pytest.mark.asyncio
+async def test_list_traffic_matching_lists_local_mode_uses_local_integration_api(
+    local_settings,
+):
+    """The Network integration API serves traffic-matching-lists on the local console too."""
+    with patch("src.tools.traffic_matching_lists.UniFiClient") as mock_client_class:
+        client = AsyncMock()
+        client.resolve_site_id = AsyncMock(return_value=SITE_UUID)
+        client.get = AsyncMock(
+            return_value=[{"id": "tml-1", "type": "PORTS", "name": "Web", "items": ["443"]}]
+        )
+        client.__aenter__ = AsyncMock(return_value=client)
+        client.__aexit__ = AsyncMock(return_value=False)
+        mock_client_class.return_value = client
+
+        result = await list_traffic_matching_lists("default", local_settings)
+
+    assert [r["id"] for r in result] == ["tml-1"]
+    assert client.get.await_args.args[0] == (
+        f"/proxy/network/integration/v1/sites/{SITE_UUID}/traffic-matching-lists"
+    )

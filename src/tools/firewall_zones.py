@@ -12,7 +12,9 @@ from ..utils import (
     get_logger,
     sanitize_log_message,
     validate_confirmation,
+    validate_site_id,
 )
+from ..utils.tool_kind import read_tool, write_tool
 
 logger = get_logger(__name__)
 
@@ -20,7 +22,12 @@ _UUID_RE = re.compile(r"^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9
 
 
 async def _resolve_network_uuid(
-    client: UniFiClient, settings: Settings, site_id: str, identifier: str
+    client: UniFiClient,
+    settings: Settings,
+    site_id: str,
+    identifier: str,
+    *,
+    require_existing: bool = False,
 ) -> str:
     """Resolve a network identifier to the integration-API UUID format.
 
@@ -28,26 +35,29 @@ async def _resolve_network_uuid(
     format (``xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx``). But callers may pass
     a MongoDB ObjectId from the v2/legacy API. This helper:
 
-    1. Returns ``identifier`` as-is if it's already a valid UUID.
-    2. Otherwise searches the legacy ``/rest/networkconf`` endpoint for a
-       matching ``_id`` and returns its ``external_id`` (the UUID).
+    By default, returns a UUID as-is. With ``require_existing=True``, it
+    validates UUIDs as well as other identifiers against the legacy list.
+    Other identifiers are searched in ``/rest/networkconf``. A match on
+    ``_id`` or ``external_id`` resolves to the network's ``external_id``.
     """
-    if _UUID_RE.match(identifier.lower()):
+    if _UUID_RE.match(identifier.lower()) and not require_existing:
         return identifier
 
-    # ObjectId — resolve via legacy networkconf
+    # Resolve both internal ObjectIds and external IDs from the same legacy list.
     try:
         response = await client.get(f"/ea/sites/{site_id}/rest/networkconf")
         items = response if isinstance(response, list) else response.get("data", [])
+        if isinstance(items, dict):
+            items = [items]
         for n in items:
-            if isinstance(n, dict) and n.get("_id") == identifier:
+            if isinstance(n, dict) and identifier in (n.get("_id"), n.get("external_id")):
                 ext = n.get("external_id")
                 if ext:
-                    logger.debug(
-                        sanitize_log_message(f"Resolved network ObjectId {identifier} → UUID {ext}")
-                    )
-                    return ext
+                    logger.debug(sanitize_log_message(f"Resolved network identifier {identifier}"))
+                    return str(ext)
     except Exception:
+        if require_existing:
+            raise
         logger.debug(
             sanitize_log_message(f"Failed to resolve network ObjectId {identifier} via legacy API")
         )
@@ -59,6 +69,14 @@ async def _resolve_network_uuid(
     )
 
 
+def _zone_response_record(response: Any) -> Any:
+    """Extract the first firewall-zone record from supported response shapes."""
+    if isinstance(response, list):
+        return response[0] if response else {}
+    raw = response.get("data", response)
+    return raw[0] if isinstance(raw, list) else raw
+
+
 def _ensure_local_api(settings: Settings) -> None:
     """Ensure the UniFi controller is accessed via the local API for ZBF operations."""
     if settings.api_type != APIType.LOCAL:
@@ -68,6 +86,7 @@ def _ensure_local_api(settings: Settings) -> None:
         )
 
 
+@read_tool
 async def list_firewall_zones(
     site_id: str,
     settings: Settings,
@@ -81,6 +100,7 @@ async def list_firewall_zones(
     Returns:
         List of firewall zones
     """
+    site_id = validate_site_id(site_id)
     _ensure_local_api(settings)
 
     async with UniFiClient(settings) as client:
@@ -99,6 +119,7 @@ async def list_firewall_zones(
         return cast(list[dict[str, Any]], data)
 
 
+@write_tool
 async def create_firewall_zone(
     site_id: str,
     name: str,
@@ -122,6 +143,7 @@ async def create_firewall_zone(
     Returns:
         Created firewall zone
     """
+    site_id = validate_site_id(site_id)
     validate_confirmation(confirm, "create firewall zone", dry_run)
 
     _ensure_local_api(settings)
@@ -146,8 +168,21 @@ async def create_firewall_zone(
 
         payload: dict[str, Any] = {
             "name": name,
-            "networkIds": network_ids if network_ids else [],
+            "networkIds": [],
         }
+
+        resolved_site_id = await client.resolve_site_id(site_id)
+        if network_ids:
+            payload["networkIds"] = [
+                await _resolve_network_uuid(
+                    client,
+                    settings,
+                    resolved_site_id,
+                    network_id,
+                    require_existing=True,
+                )
+                for network_id in network_ids
+            ]
 
         if dry_run:
             logger.info(
@@ -157,17 +192,11 @@ async def create_firewall_zone(
             )
             return {"dry_run": True, "payload": payload}
 
-        resolved_site_id = await client.resolve_site_id(site_id)
         response = await client.post(
             settings.get_integration_path(f"sites/{resolved_site_id}/firewall/zones"),
             json_data=payload,
         )
-        # Handle both list and dict responses - single object expected
-        if isinstance(response, list):
-            data = response[0] if response else {}
-        else:
-            _raw = response.get("data", response)
-            data = _raw[0] if isinstance(_raw, list) else _raw
+        data = _zone_response_record(response)
 
         # Audit the action
         await audit_action(
@@ -183,6 +212,7 @@ async def create_firewall_zone(
         return cast(dict[str, Any], data)
 
 
+@write_tool
 async def update_firewall_zone(
     site_id: str,
     firewall_zone_id: str,
@@ -208,6 +238,7 @@ async def update_firewall_zone(
     Returns:
         Updated firewall zone
     """
+    site_id = validate_site_id(site_id)
     validate_confirmation(confirm, "update firewall zone", dry_run)
 
     _ensure_local_api(settings)
@@ -229,11 +260,7 @@ async def update_firewall_zone(
                 f"sites/{resolved_site_id}/firewall/zones/{firewall_zone_id}"
             )
         )
-        if isinstance(current_zone_response, list):
-            current_zone = current_zone_response[0] if current_zone_response else {}
-        else:
-            _raw = current_zone_response.get("data", current_zone_response)
-            current_zone = _raw[0] if isinstance(_raw, list) else _raw
+        current_zone = _zone_response_record(current_zone_response)
         current_network_ids = current_zone.get("networkIds", [])
 
         # Build request payload - networkIds is required by API. `description`
@@ -250,6 +277,17 @@ async def update_firewall_zone(
         payload: dict[str, Any] = {
             "networkIds": network_ids if network_ids is not None else current_network_ids
         }
+        if network_ids is not None:
+            payload["networkIds"] = [
+                await _resolve_network_uuid(
+                    client,
+                    settings,
+                    resolved_site_id,
+                    network_id,
+                    require_existing=True,
+                )
+                for network_id in network_ids
+            ]
 
         if name is not None:
             payload["name"] = name
@@ -268,11 +306,7 @@ async def update_firewall_zone(
             ),
             json_data=payload,
         )
-        if isinstance(response, list):
-            data = response[0] if response else {}
-        else:
-            _raw = response.get("data", response)
-            data = _raw[0] if isinstance(_raw, list) else _raw
+        data = _zone_response_record(response)
 
         # Audit the action
         await audit_action(
@@ -288,6 +322,7 @@ async def update_firewall_zone(
         return cast(dict[str, Any], data)
 
 
+@write_tool
 async def assign_network_to_zone(
     site_id: str,
     zone_id: str,
@@ -309,6 +344,7 @@ async def assign_network_to_zone(
     Returns:
         Network assignment information
     """
+    site_id = validate_site_id(site_id)
     validate_confirmation(confirm, "assign network to zone", dry_run)
 
     _ensure_local_api(settings)
@@ -328,7 +364,11 @@ async def assign_network_to_zone(
         # The integration API PUT requires UUIDs in networkIds. Resolve
         # ObjectIds to UUIDs if needed (the user may pass either format).
         resolved_network_id = await _resolve_network_uuid(
-            client, settings, resolved_site_id, network_id
+            client,
+            settings,
+            resolved_site_id,
+            network_id,
+            require_existing=True,
         )
 
         # Get network name
@@ -411,6 +451,7 @@ async def assign_network_to_zone(
         ).model_dump()
 
 
+@read_tool
 async def get_zone_networks(site_id: str, zone_id: str, settings: Settings) -> list[dict[str, Any]]:
     """List all networks in a zone.
 
@@ -422,6 +463,7 @@ async def get_zone_networks(site_id: str, zone_id: str, settings: Settings) -> l
     Returns:
         List of networks in the zone
     """
+    site_id = validate_site_id(site_id)
     _ensure_local_api(settings)
 
     async with UniFiClient(settings) as client:
@@ -473,6 +515,7 @@ async def get_zone_networks(site_id: str, zone_id: str, settings: Settings) -> l
         return networks
 
 
+@write_tool
 async def delete_firewall_zone(
     site_id: str,
     zone_id: str,
@@ -495,6 +538,7 @@ async def delete_firewall_zone(
     Raises:
         ValueError: If confirmation not provided
     """
+    site_id = validate_site_id(site_id)
     validate_confirmation(confirm, "delete firewall zone", dry_run)
 
     _ensure_local_api(settings)
@@ -527,6 +571,7 @@ async def delete_firewall_zone(
         return {"status": "success", "zone_id": zone_id, "action": "deleted"}
 
 
+@write_tool
 async def unassign_network_from_zone(
     site_id: str,
     zone_id: str,
@@ -551,6 +596,7 @@ async def unassign_network_from_zone(
     Raises:
         ValueError: If confirmation not provided or network not in zone
     """
+    site_id = validate_site_id(site_id)
     validate_confirmation(confirm, "unassign network from zone", dry_run)
 
     _ensure_local_api(settings)
@@ -618,42 +664,3 @@ async def unassign_network_from_zone(
             "network_id": network_id,
             "action": "unassigned",
         }
-
-
-async def get_zone_statistics(
-    site_id: str,
-    zone_id: str,
-    settings: Settings,
-) -> dict[str, Any]:
-    """Get traffic statistics for a firewall zone.
-
-    ⚠️ **DEPRECATED - ENDPOINT DOES NOT EXIST**
-
-    This endpoint has been verified to NOT EXIST in UniFi Network API v10.0.156.
-    Tested on UniFi Express 7 and UDM Pro on 2025-11-18.
-
-    Zone traffic statistics are not available via the API.
-    Monitor traffic via /sites/{siteId}/clients endpoint instead.
-
-    See tests/verification/PHASE2_FINDINGS.md for details.
-
-    Args:
-        site_id: Site identifier
-        zone_id: Zone identifier
-        settings: Application settings
-
-    Returns:
-        Zone traffic statistics including bandwidth usage and connection counts
-
-    Raises:
-        NotImplementedError: This endpoint does not exist in the UniFi API
-    """
-    logger.warning(
-        f"get_zone_statistics called for zone {zone_id} but endpoint does not exist in UniFi API v10.0.156."
-    )
-    raise NotImplementedError(
-        "Zone statistics endpoint does not exist in UniFi Network API v10.0.156. "
-        "Verified on U7 Express and UDM Pro (2025-11-18). "
-        "Monitor traffic via /sites/{siteId}/clients endpoint instead. "
-        "See tests/verification/PHASE2_FINDINGS.md for details."
-    )

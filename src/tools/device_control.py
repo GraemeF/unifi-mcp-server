@@ -5,8 +5,11 @@ from typing import Any
 from ..api import UniFiClient
 from ..config import Settings
 from ..utils import (
+    APIError,
     ResourceNotFoundError,
     ValidationError,
+    coerce_bool,
+    first_response_item,
     get_logger,
     log_audit,
     sanitize_log_message,
@@ -14,6 +17,8 @@ from ..utils import (
     validate_mac_address,
     validate_site_id,
 )
+from ..utils.device_lookup import find_device
+from ..utils.tool_kind import read_tool, write_tool
 
 # Radio identifiers: UniFi uses "ng" for 2.4GHz, "na" for 5GHz, "6e" for 6GHz
 RADIO_BAND_MAP = {
@@ -62,6 +67,7 @@ VALID_CHANNELS = {
 }
 
 
+@write_tool
 async def restart_device(
     site_id: str,
     device_mac: str,
@@ -157,6 +163,7 @@ async def restart_device(
         raise
 
 
+@write_tool
 async def locate_device(
     site_id: str,
     device_mac: str,
@@ -194,8 +201,7 @@ async def locate_device(
     if dry_run:
         logger.info(
             sanitize_log_message(
-                f"DRY RUN: Would {action} locate mode for device '{device_mac}' "
-                f"in site '{site_id}'"
+                f"DRY RUN: Would {action} locate mode for device '{device_mac}' in site '{site_id}'"
             )
         )
         log_audit(
@@ -262,6 +268,7 @@ async def locate_device(
         raise
 
 
+@write_tool
 async def upgrade_device(
     site_id: str,
     device_mac: str,
@@ -344,7 +351,7 @@ async def upgrade_device(
 
             logger.info(
                 sanitize_log_message(
-                    f"Initiated firmware upgrade for device '{device_mac}' " f"in site '{site_id}'"
+                    f"Initiated firmware upgrade for device '{device_mac}' in site '{site_id}'"
                 )
             )
             log_audit(
@@ -381,6 +388,7 @@ def _resolve_radio(band: str) -> str:
     return radio
 
 
+@read_tool
 async def get_ap_radio_config(
     site_id: str,
     device_id: str,
@@ -394,6 +402,7 @@ async def get_ap_radio_config(
     Args:
         site_id: Site identifier
         device_id: Device ID or MAC address
+        settings: Application settings
 
     Returns:
         Dictionary with device info and radio_table entries
@@ -409,10 +418,7 @@ async def get_ap_radio_config(
             response if isinstance(response, list) else response.get("data", [])
         )
 
-        device = next(
-            (d for d in all_devices if d.get("_id") == device_id or d.get("mac") == device_id),
-            None,
-        )
+        device = find_device(all_devices, device_id)
 
         if not device:
             raise ResourceNotFoundError("device", device_id)
@@ -459,6 +465,7 @@ async def get_ap_radio_config(
         }
 
 
+@write_tool
 async def set_ap_radio_channel(
     site_id: str,
     device_id: str,
@@ -560,24 +567,40 @@ async def set_ap_radio_channel(
         async with UniFiClient(settings) as client:
             await client.authenticate()
 
-            # Fetch full device object via stat/device
+            # Enumerate on stat/device (rest/device serves no collection GET
+            # on current controllers -- verified live: the list URL answers
+            # NotFound), then fetch the CONFIG record by id. Writing the
+            # stat/device operational blob back is answered with HTTP 200
+            # while the radio change is silently dropped; observed live
+            # when a tx_power write did not stick.
             response = await client.get(settings.get_site_api_path(site_id, "stat/device"))
             all_devices: list[dict[str, Any]] = (
                 response if isinstance(response, list) else response.get("data", [])
             )
 
-            device = next(
-                (d for d in all_devices if d.get("_id") == device_id or d.get("mac") == device_id),
-                None,
-            )
+            stat_device = find_device(all_devices, device_id)
 
-            if not device:
+            if not stat_device:
                 raise ResourceNotFoundError("device", device_id)
+
+            resolved_id = stat_device["_id"]
+            try:
+                config_response = await client.get(
+                    settings.get_site_api_path(site_id, f"rest/device/{resolved_id}")
+                )
+                device = first_response_item(config_response)
+            except APIError:
+                device = {}
+            if not device:
+                # Older surfaces may not serve the per-id config GET either;
+                # the stat record's radio_table mirrors applied config and
+                # the write below sends only that table.
+                device = stat_device
 
             radio_table = device.get("radio_table", [])
             if not radio_table:
                 raise ValidationError(
-                    f"Device '{device_id}' has no radio_table — " "it may not be an access point"
+                    f"Device '{device_id}' has no radio_table — it may not be an access point"
                 )
 
             # Find the target radio entry
@@ -590,7 +613,7 @@ async def set_ap_radio_channel(
             if not target:
                 available = [e.get("radio", e.get("name")) for e in radio_table]
                 raise ValidationError(
-                    f"Radio '{radio}' not found on device. " f"Available radios: {available}"
+                    f"Radio '{radio}' not found on device. Available radios: {available}"
                 )
 
             # Capture old values for the response
@@ -612,14 +635,42 @@ async def set_ap_radio_channel(
             if tx_power is not None:
                 target["tx_power"] = tx_power
 
-            # PUT the full device back
-            resolved_id = device["_id"]
+            # PUT only the radio_table, and verify the echo: a 200 alone
+            # does not prove the controller stored the change.
             endpoint = settings.get_site_api_path(site_id, f"rest/device/{resolved_id}")
-            response = await client.put(endpoint, json_data=device)
-            if isinstance(response, list):
-                response[0] if response else {}
+            put_response = await client.put(endpoint, json_data={"radio_table": radio_table})
+
+            stored_device = first_response_item(put_response)
+            stored_entry: dict[str, Any] = {}
+            for entry in stored_device.get("radio_table", []) or []:
+                if isinstance(entry, dict) and (
+                    entry.get("radio") == radio or entry.get("name") == radio
+                ):
+                    stored_entry = entry
+                    break
+
+            warnings: list[str] = []
+            if stored_entry:
+                checks: list[tuple[str, Any]] = []
+                if not is_auto:
+                    checks.append(("channel", channel))
+                if ht is not None:
+                    checks.append(("ht", ht))
+                if tx_power_mode is not None:
+                    checks.append(("tx_power_mode", tx_power_mode))
+                if tx_power is not None:
+                    checks.append(("tx_power", tx_power))
+                for key, requested_value in checks:
+                    stored_value = stored_entry.get(key)
+                    if str(stored_value) != str(requested_value):
+                        warnings.append(
+                            f"Controller stored {key}={stored_value!r}, "
+                            f"not the requested {requested_value!r}"
+                        )
             else:
-                response.get("data", [{}])[0]
+                warnings.append(
+                    "Controller did not echo the radio table; the change " "could not be confirmed"
+                )
 
             logger.info(
                 sanitize_log_message(
@@ -630,12 +681,14 @@ async def set_ap_radio_channel(
             log_audit(
                 operation="set_ap_radio_channel",
                 parameters=parameters,
-                result="success",
+                # The audit record must agree with the tool result: an
+                # unconfirmed or mismatched echo is not a success.
+                result="success" if not warnings else "unconfirmed",
                 site_id=site_id,
             )
 
-            return {
-                "success": True,
+            result: dict[str, Any] = {
+                "success": not warnings,
                 "device_id": resolved_id,
                 "device_name": device.get("name"),
                 "radio": radio,
@@ -644,7 +697,14 @@ async def set_ap_radio_channel(
                 "new_channel": "auto" if is_auto else channel,
                 "old_ht": old_ht,
                 "new_ht": ht if ht is not None else old_ht,
+                "stored_tx_power": stored_entry.get("tx_power"),
+                "stored_tx_power_mode": stored_entry.get("tx_power_mode"),
             }
+            if warnings:
+                for warning in warnings:
+                    logger.warning(sanitize_log_message(warning))
+                result["warnings"] = warnings
+            return result
 
     except Exception as e:
         logger.error(
@@ -652,6 +712,258 @@ async def set_ap_radio_channel(
         )
         log_audit(
             operation="set_ap_radio_channel",
+            parameters=parameters,
+            result="failed",
+            site_id=site_id,
+        )
+        raise
+
+
+@write_tool
+async def force_provision_device(
+    site_id: str,
+    device_id: str,
+    settings: Settings,
+    confirm: bool | str = False,
+    dry_run: bool | str = False,
+) -> dict[str, Any]:
+    """Push the stored configuration to a device now (force provision).
+
+    A direct config write (e.g. a radio_table change via rest/device) is
+    stored by the controller but not always pushed to the device;
+    observed live: a channel change that sat stored-but-not-applied for
+    minutes. Force provision closes that gap without a reboot -- the
+    device re-applies config with only a brief service pause.
+
+    Args:
+        site_id: Site identifier
+        device_id: Device ID or MAC address (any common MAC format)
+        settings: Application settings
+        confirm: Confirmation flag (required)
+        dry_run: If True, preview without provisioning
+
+    Returns:
+        Dictionary with the provision request status
+    """
+    site_id = validate_site_id(site_id)
+    validate_confirmation(confirm, "force provision", dry_run)
+    dry_run = coerce_bool(dry_run)
+    logger = get_logger(__name__, settings.log_level)
+    parameters = {"site_id": site_id, "device_id": device_id}
+
+    # cmd/devmgr keys on the MAC. Try MAC validation first: it accepts
+    # every common format including separator-less 12-hex, which a
+    # substring test would misroute into the id lookup.
+    try:
+        mac: str | None = validate_mac_address(device_id)
+    except ValidationError:
+        mac = None
+
+    try:
+        async with UniFiClient(settings) as client:
+            await client.authenticate()
+
+            if mac is None:
+                response = await client.get(settings.get_site_api_path(site_id, "stat/device"))
+                devices = response if isinstance(response, list) else response.get("data", [])
+                found = find_device(devices, device_id)
+                if not found:
+                    raise ResourceNotFoundError("device", device_id)
+                mac = validate_mac_address(found.get("mac", ""))
+
+            if dry_run:
+                log_audit(
+                    operation="force_provision_device",
+                    parameters=parameters,
+                    result="dry_run",
+                    site_id=site_id,
+                    dry_run=True,
+                )
+                return {
+                    "dry_run": True,
+                    "would_provision": mac,
+                }
+
+            await client.post(
+                settings.get_site_api_path(site_id, "cmd/devmgr"),
+                json_data={"cmd": "force-provision", "mac": mac},
+            )
+            log_audit(
+                operation="force_provision_device",
+                parameters=parameters,
+                result="success",
+                site_id=site_id,
+            )
+            logger.info(sanitize_log_message(f"Force provision requested for {mac}"))
+            return {"success": True, "mac": mac, "status": "provision requested"}
+
+    except Exception as e:
+        logger.error(sanitize_log_message(f"Failed to force provision '{device_id}': {e}"))
+        log_audit(
+            operation="force_provision_device",
+            parameters=parameters,
+            result="failed",
+            site_id=site_id,
+        )
+        raise
+
+
+@write_tool
+async def set_ap_min_rssi(
+    site_id: str,
+    device_id: str,
+    band: str,
+    settings: Settings,
+    enabled: bool = True,
+    min_rssi: int = -75,
+    confirm: bool | str = False,
+    dry_run: bool | str = False,
+) -> dict[str, Any]:
+    """Set the minimum client RSSI on one AP radio.
+
+    Reads the device record, edits one radio_table entry, PUTs it back and
+    verifies the echo. The read prefers the config record
+    (``rest/device/{id}``), but that route answers GET with 404 on current
+    controllers -- verified on Network 10.5 against both an online and an
+    offline AP -- so in practice the stat record supplies the radio table
+    and the write is only as trustworthy as that blob. Echo verification
+    is what makes that acceptable: a divergent stored value is reported,
+    never assumed.
+
+    The PUT is a partial update rather than a full-record replace:
+    sending only ``radio_table`` was measured to leave the other 113 keys
+    of the device record untouched.
+
+    Below the floor the AP refuses/evicts the association, so a client
+    camped on a distant AP at a weak signal re-places itself onto a
+    nearer one. Per-radio and per-AP -- unlike the WLAN-wide roaming
+    assistant, a floor on one AP leaves every other radio accepting
+    weak clients (e.g. yard coverage on a different AP).
+
+    Args:
+        site_id: Site identifier
+        device_id: Device ID or MAC address
+        band: Radio band -- "2.4", "5", or "6" (also ng/na/6e)
+        settings: Application settings
+        enabled: Enable (True) or disable (False) the floor
+        min_rssi: Floor in dBm, -90..-60. Ignored when ``enabled`` is
+            False -- writing a number back beside a disabled floor leaves
+            a value in the radio_table that reads like a floor still in
+            force.
+        confirm: Confirmation flag (required)
+        dry_run: If True, preview without writing
+
+    Returns:
+        Dictionary with stored state, echo-verified
+    """
+    site_id = validate_site_id(site_id)
+    validate_confirmation(confirm, "min-RSSI change", dry_run)
+    dry_run = coerce_bool(dry_run)
+    radio = RADIO_BAND_MAP.get(str(band).lower())
+    if radio is None:
+        raise ValidationError(
+            f"Unknown band '{band}'; accepted: " + ", ".join(sorted(RADIO_BAND_MAP))
+        )
+    if not -90 <= min_rssi <= -60:
+        raise ValidationError(f"min_rssi must be -90..-60 dBm, got {min_rssi}")
+    logger = get_logger(__name__, settings.log_level)
+    parameters = {
+        "site_id": site_id,
+        "device_id": device_id,
+        "radio": radio,
+        "enabled": enabled,
+        "min_rssi": min_rssi,
+    }
+
+    if dry_run:
+        return {"dry_run": True, "would_set": parameters}
+
+    try:
+        async with UniFiClient(settings) as client:
+            await client.authenticate()
+
+            response = await client.get(settings.get_site_api_path(site_id, "stat/device"))
+            devices = response if isinstance(response, list) else response.get("data", [])
+            stat_device = find_device(devices, device_id)
+            if not stat_device:
+                raise ResourceNotFoundError("device", device_id)
+            resolved_id = stat_device["_id"]
+
+            try:
+                config_response = await client.get(
+                    settings.get_site_api_path(site_id, f"rest/device/{resolved_id}")
+                )
+                device = first_response_item(config_response)
+            except APIError:
+                device = {}
+            if not device:
+                device = stat_device
+
+            radio_table = device.get("radio_table", [])
+            target = next(
+                (
+                    e
+                    for e in radio_table
+                    if isinstance(e, dict) and (e.get("radio") == radio or e.get("name") == radio)
+                ),
+                None,
+            )
+            if target is None:
+                raise ValidationError(f"Device has no {radio} radio")
+            target["min_rssi_enabled"] = enabled
+            if enabled:
+                target["min_rssi"] = min_rssi
+
+            put_response = await client.put(
+                settings.get_site_api_path(site_id, f"rest/device/{resolved_id}"),
+                json_data={"radio_table": radio_table},
+            )
+            stored = first_response_item(put_response)
+            stored_entry = next(
+                (
+                    e
+                    for e in stored.get("radio_table", []) or []
+                    if isinstance(e, dict) and (e.get("radio") == radio or e.get("name") == radio)
+                ),
+                {},
+            )
+            warnings: list[str] = []
+            if stored_entry:
+                if bool(stored_entry.get("min_rssi_enabled")) != enabled:
+                    warnings.append(
+                        f"Controller stored min_rssi_enabled={stored_entry.get('min_rssi_enabled')!r}"
+                    )
+                if enabled and stored_entry.get("min_rssi") != min_rssi:
+                    warnings.append(f"Controller stored min_rssi={stored_entry.get('min_rssi')!r}")
+            else:
+                warnings.append("Controller did not echo the radio table; change unconfirmed")
+
+            log_audit(
+                operation="set_ap_min_rssi",
+                parameters=parameters,
+                result="success" if not warnings else "unconfirmed",
+                site_id=site_id,
+            )
+            result: dict[str, Any] = {
+                "success": not warnings,
+                "device_id": resolved_id,
+                "device_name": device.get("name"),
+                "radio": radio,
+                "min_rssi_enabled": stored_entry.get("min_rssi_enabled"),
+                "min_rssi": stored_entry.get("min_rssi"),
+            }
+            if warnings:
+                for w in warnings:
+                    logger.warning(sanitize_log_message(w))
+                result["warnings"] = warnings
+            return result
+    except Exception as e:
+        # Mirrors force_provision_device: a write that raises still
+        # gets an audit row, otherwise a partial or failed change
+        # leaves no trace at all.
+        logger.error(sanitize_log_message(f"Failed to set min RSSI on '{device_id}': {e}"))
+        log_audit(
+            operation="set_ap_min_rssi",
             parameters=parameters,
             result="failed",
             site_id=site_id,

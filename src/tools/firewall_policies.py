@@ -1,12 +1,23 @@
 """Firewall policies management tools for UniFi v2 API."""
 
-from typing import Any
+import asyncio
+from typing import Any, Literal
 
 from ..api.client import UniFiClient
 from ..config import APIType, Settings
 from ..models.firewall_policy import FirewallPolicy, FirewallPolicyCreate, FirewallZoneV2Mapping
-from ..utils import APIError, ResourceNotFoundError, get_logger, log_audit, sanitize_log_message
-from ..utils.validators import coerce_bool
+from ..utils import (
+    APIError,
+    ResourceNotFoundError,
+    ValidationError,
+    get_logger,
+    log_audit,
+    sanitize_log_message,
+    validate_site_id,
+)
+from ..utils.network_ids import load_network_id_map
+from ..utils.tool_kind import read_tool, write_tool
+from ..utils.validators import coerce_bool, validate_limit_offset
 
 logger = get_logger(__name__)
 
@@ -18,6 +29,59 @@ _zone_cache: dict[str, dict[str, str]] = {}
 
 _VALID_IP_VERSIONS = ("IPV4", "IPV6", "BOTH")
 _VALID_PORT_MATCHING_TYPES = ("ANY", "SPECIFIC", "OBJECT")
+_VALID_CONNECTION_STATE_TYPES = ("ALL", "RESPOND_ONLY", "CUSTOM")
+
+
+def _resolve_policy_network_ids(
+    network_ids: list[str], mapping: dict[str, str], site_id: str
+) -> list[str]:
+    """Validate requested network IDs and return the v2 internal-ID form."""
+    resolved: list[str] = []
+    for network_id in network_ids:
+        internal_id = mapping.get(network_id)
+        if internal_id is None:
+            raise ValidationError(
+                f"Network identifier '{network_id}' was not found on site '{site_id}'"
+            )
+        resolved.append(internal_id)
+    return resolved
+
+
+async def _resolve_policy_network_lists(
+    client: UniFiClient,
+    site_id: str,
+    source_ids: list[str] | None,
+    destination_ids: list[str] | None,
+) -> tuple[list[str] | None, list[str] | None]:
+    """Resolve network IDs to internal v2 IDs when either side is non-empty."""
+    if not source_ids and not destination_ids:
+        return source_ids, destination_ids
+    mapping = await load_network_id_map(client, site_id)
+    if source_ids is not None:
+        source_ids = _resolve_policy_network_ids(source_ids, mapping, site_id)
+    if destination_ids is not None:
+        destination_ids = _resolve_policy_network_ids(destination_ids, mapping, site_id)
+    return source_ids, destination_ids
+
+
+def _validated_policy_action(action: str | None) -> str | None:
+    """Normalize and validate an optional firewall policy action."""
+    if action is None:
+        return None
+    action_upper = action.upper()
+    if action_upper not in ("ALLOW", "BLOCK"):
+        raise ValueError(f"Invalid action '{action}'. Must be ALLOW or BLOCK.")
+    return action_upper
+
+
+def _validate_connection_state_options(
+    connection_state_type: str | None, connection_states: list[str] | None
+) -> None:
+    """Reject connection states without an explicit state matching mode."""
+    if connection_states and connection_state_type is None:
+        raise ValueError(
+            "connection_state_type='CUSTOM' is required when connection_states is provided"
+        )
 
 
 def _build_match_target(
@@ -82,7 +146,7 @@ def _build_match_target(
     # an incomplete payload and reject it, so fail fast here.
     if resolved_mt == "SPECIFIC" and not port:
         raise ValueError(
-            "port_matching_type='SPECIFIC' requires a 'port' value " "(e.g. '53' or '9000-9010')."
+            "port_matching_type='SPECIFIC' requires a 'port' value (e.g. '53' or '9000-9010')."
         )
     if resolved_mt == "OBJECT" and not port_group_id:
         raise ValueError(
@@ -127,6 +191,20 @@ def _build_match_target(
     if match_opposite_ips is not None:
         target["match_opposite_ips"] = match_opposite_ips
     return target
+
+
+def _normalize_port(port: str | None) -> str | None:
+    """Turn a port tool argument into the value the API expects.
+
+    The port parameters are typed as a plain ``str`` with an empty default
+    (not ``str | None``) so the JSON schema shows ``type: string`` without an
+    ``anyOf``; some MCP clients drop the ``anyOf`` and then send the port as a
+    number. An empty or blank string therefore means "not set".
+    """
+    if port is None:
+        return None
+    stripped = port.strip()
+    return stripped or None
 
 
 def _collect_port_overrides(
@@ -261,8 +339,11 @@ async def _load_zone_index(client: UniFiClient, settings: Settings, site_id: str
 async def _resolve_zone_id(
     client: UniFiClient, settings: Settings, site_id: str, identifier: str
 ) -> str:
-    """Resolve a zone name, external UUID, or internal ObjectId to the v2 API's
-    internal zone _id. Raises ValueError if no match."""
+    """Resolve a zone identifier to the v2 API's internal zone _id.
+
+    Accepts a zone name, external UUID, or internal ObjectId.
+    Raises ValueError if no match is found.
+    """
     if not identifier:
         raise ValueError("Zone identifier is required")
     index = _zone_cache.get(site_id) or await _load_zone_index(client, settings, site_id)
@@ -285,6 +366,7 @@ async def _resolve_zone_id(
     )
 
 
+@read_tool
 async def list_firewall_zones_v2(
     site_id: str,
     settings: Settings,
@@ -307,6 +389,7 @@ async def list_firewall_zones_v2(
         NotImplementedError: When using cloud API
         APIError: When the API request fails
     """
+    site_id = validate_site_id(site_id)
     _ensure_local_api(settings)
 
     async with UniFiClient(settings) as client:
@@ -326,6 +409,20 @@ async def list_firewall_zones_v2(
 
         zones = _extract_zone_list(response)
 
+        # A ZBF-enabled controller always carries its built-in zones
+        # (Internal, External, Gateway, VPN, Hotspot, DMZ), so an empty list
+        # here means the feature is off — the same condition the integration
+        # zones route reports as an explicit 400
+        # (api.firewall.zone-based-firewall-not-configured). Say so, rather
+        # than returning [] that reads as "no zones exist".
+        if not zones:
+            raise APIError(
+                "The v2 firewall zone route returned no zones. Zone-Based "
+                "Firewall does not appear to be configured on this site; a "
+                "ZBF-enabled site always reports its built-in zones. Legacy "
+                "firewall rules are available via list_firewall_rules."
+            )
+
         return [
             FirewallZoneV2Mapping(
                 internal_id=z.get("_id"),
@@ -339,18 +436,32 @@ async def list_firewall_zones_v2(
         ]
 
 
+@read_tool
 async def list_firewall_policies(
     site_id: str,
     settings: Settings,
+    limit: int | None = None,
+    offset: int | None = None,
+    source_zone_id: str | None = None,
+    destination_zone_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """List all firewall policies (Traffic & Firewall Rules) for a site.
 
     This tool fetches firewall policies from the UniFi v2 API endpoint.
     Only available with local gateway API (api_type="local").
 
+    The UniFi v2 API returns all policies in a single response (no server-side
+    pagination). When limit/offset are omitted, all matching policies are returned.
+    Use limit and offset to page through results client-side.
+
     Args:
         site_id: Site identifier (default: "default")
         settings: Application settings
+        limit: Maximum number of policies to return. When omitted, all matching
+            policies are returned.
+        offset: Number of policies to skip (only applied when limit is provided)
+        source_zone_id: Filter to policies with this source zone ID
+        destination_zone_id: Filter to policies with this destination zone ID
 
     Returns:
         List of firewall policy objects
@@ -363,6 +474,7 @@ async def list_firewall_policies(
         Cloud API does not support v2 endpoints. Configure UNIFI_API_TYPE=local
         and UNIFI_LOCAL_HOST to use this tool.
     """
+    site_id = validate_site_id(site_id)
     _ensure_local_api(settings)
 
     async with UniFiClient(settings) as client:
@@ -377,9 +489,28 @@ async def list_firewall_policies(
 
         policies_data = response if isinstance(response, list) else response.get("data", [])
 
-        return [FirewallPolicy(**policy).model_dump() for policy in policies_data]
+        all_policies = [FirewallPolicy(**policy).model_dump() for policy in policies_data]
+
+        # Apply zone filters before pagination
+        if source_zone_id is not None:
+            all_policies = [
+                p for p in all_policies if p.get("source", {}).get("zone_id") == source_zone_id
+            ]
+        if destination_zone_id is not None:
+            all_policies = [
+                p
+                for p in all_policies
+                if p.get("destination", {}).get("zone_id") == destination_zone_id
+            ]
+
+        # Only paginate when the caller explicitly requests it
+        if limit is not None or offset is not None:
+            limit, offset = validate_limit_offset(limit, offset)
+            return all_policies[offset : offset + limit]
+        return all_policies
 
 
+@read_tool
 async def get_firewall_policy(
     policy_id: str,
     site_id: str,
@@ -415,6 +546,7 @@ async def get_firewall_policy(
         ... )
         >>> print(f"{policy['name']}: {policy['action']}")
     """
+    site_id = validate_site_id(site_id)
     _ensure_local_api(settings)
 
     async with UniFiClient(settings) as client:
@@ -442,6 +574,7 @@ async def get_firewall_policy(
         return FirewallPolicy(**data).model_dump()
 
 
+@write_tool
 async def create_firewall_policy(
     name: str,
     action: str,
@@ -451,8 +584,8 @@ async def create_firewall_policy(
     destination_zone_id: str | None = None,
     source_matching_target: str = "ANY",
     destination_matching_target: str = "ANY",
-    source_port: str | None = None,
-    destination_port: str | None = None,
+    source_port: str = "",
+    destination_port: str = "",
     source_port_group_id: str | None = None,
     destination_port_group_id: str | None = None,
     source_port_matching_type: str | None = None,
@@ -472,6 +605,12 @@ async def create_firewall_policy(
     description: str | None = None,
     ip_version: str = "BOTH",
     create_allow_respond: bool | None = None,
+    icmp_typename: str | None = None,
+    icmp_v6_typename: str | None = None,
+    match_ip_sec: bool | None = None,
+    match_opposite_protocol: bool | None = None,
+    connection_state_type: str = "ALL",
+    connection_states: list[str] | None = None,
     confirm: bool | str = False,
     dry_run: bool | str = False,
 ) -> dict[str, Any]:
@@ -526,6 +665,18 @@ async def create_firewall_policy(
         enabled: Whether policy is active
         description: Optional description
         ip_version: IPV4, IPV6, or BOTH (required by API; defaults to BOTH)
+        create_allow_respond: When True, automatically create a paired ALLOW
+            RESPOND rule for stateful TCP/UDP sessions.
+        icmp_typename: ICMP type name filter (e.g. "ANY", "echo"). Only
+            meaningful when ``protocol`` is ``icmpv6`` or similar.
+        icmp_v6_typename: ICMPv6 type name filter (e.g. "ANY", "echo-request").
+        match_ip_sec: When True, match only IPsec-encapsulated traffic.
+        match_opposite_protocol: When True, invert the protocol match.
+        connection_state_type: Connection state matching mode — ALL (default),
+            RESPOND_ONLY, or CUSTOM. Use CUSTOM with ``connection_states``.
+        connection_states: List of conntrack states to match when
+            ``connection_state_type="CUSTOM"`` (e.g. ``["NEW", "ESTABLISHED",
+            "RELATED", "INVALID"]``). Must be non-empty when type is CUSTOM.
         confirm: REQUIRED True for mutating operations
         dry_run: Preview changes without applying
 
@@ -537,7 +688,10 @@ async def create_firewall_policy(
             resolved.
         NotImplementedError: When using cloud API
     """
+    site_id = validate_site_id(site_id)
     _ensure_local_api(settings)
+    source_port_value = _normalize_port(source_port)
+    destination_port_value = _normalize_port(destination_port)
 
     valid_actions = ["ALLOW", "BLOCK"]
     action_upper = action.upper()
@@ -548,6 +702,17 @@ async def create_firewall_policy(
     if ip_version_upper not in _VALID_IP_VERSIONS:
         raise ValueError(
             f"Invalid ip_version '{ip_version}'. Must be one of: {list(_VALID_IP_VERSIONS)}"
+        )
+
+    connection_state_type = connection_state_type.upper()
+    if connection_state_type not in _VALID_CONNECTION_STATE_TYPES:
+        raise ValueError(
+            f"Invalid connection_state_type '{connection_state_type}'. "
+            f"Must be one of: {', '.join(_VALID_CONNECTION_STATE_TYPES)}"
+        )
+    if connection_state_type == "CUSTOM" and not connection_states:
+        raise ValueError(
+            "connection_states must be non-empty when connection_state_type is 'CUSTOM'"
         )
 
     # Coerce string inputs ("true"/"false") to real booleans — MCP clients
@@ -580,6 +745,10 @@ async def create_firewall_policy(
             if not client.is_authenticated:
                 await client.authenticate()
 
+            source_network_ids, destination_network_ids = await _resolve_policy_network_lists(
+                client, site_id, source_network_ids, destination_network_ids
+            )
+
             # Resolve zone identifiers to the internal _ids the v2 API
             # requires (accepting zone name / external UUID / internal _id).
             resolved_source_zone = (
@@ -596,7 +765,7 @@ async def create_firewall_policy(
             source_config = _build_match_target(
                 zone_id=resolved_source_zone,
                 matching_target=source_matching_target,
-                port=source_port,
+                port=source_port_value,
                 port_group_id=source_port_group_id,
                 port_matching_type=source_port_matching_type,
                 match_opposite_ports=source_match_opposite_ports,
@@ -608,7 +777,7 @@ async def create_firewall_policy(
             destination_config = _build_match_target(
                 zone_id=resolved_destination_zone,
                 matching_target=destination_matching_target,
-                port=destination_port,
+                port=destination_port_value,
                 port_group_id=destination_port_group_id,
                 port_matching_type=destination_port_matching_type,
                 match_opposite_ports=destination_match_opposite_ports,
@@ -623,10 +792,19 @@ async def create_firewall_policy(
             # if either is omitted. Default to an always-on rule.
             #
             # create_allow_respond must be False for BLOCK rules — the API
-            # rejects BLOCK + respond-traffic enabled. Auto-set when the
-            # caller doesn't specify.
+            # rejects BLOCK + respond-traffic enabled, so send it
+            # explicitly there.
+            #
+            # For every other action, leave the field out of the payload
+            # when the caller did not ask for it (issue #283). The API
+            # rejects a paired RESPOND rule for some zone pairs — a custom
+            # zone to the Gateway zone answers "Firewall policy create
+            # respond traffic not allowed" — so defaulting the field to
+            # true failed the create for those pairs. Omitting it lets the
+            # controller apply its own default, which is what the tool's
+            # `None` default always meant.
             if create_allow_respond is None:
-                resolved_allow_respond = action_upper != "BLOCK"
+                resolved_allow_respond = False if action_upper == "BLOCK" else None
             else:
                 resolved_allow_respond = create_allow_respond
 
@@ -636,6 +814,12 @@ async def create_firewall_policy(
                 enabled=enabled,
                 protocol=protocol,
                 ip_version=ip_version_upper,
+                connection_state_type=connection_state_type,
+                connection_states=connection_states or [],
+                icmp_typename=icmp_typename,
+                icmp_v6_typename=icmp_v6_typename,
+                match_ip_sec=match_ip_sec,
+                match_opposite_protocol=match_opposite_protocol,
                 source=source_config,
                 destination=destination_config,
                 description=description,
@@ -695,12 +879,13 @@ async def create_firewall_policy(
         raise
 
 
+@write_tool
 async def update_firewall_policy(
     policy_id: str,
     site_id: str = "default",
-    settings: Settings = None,
+    settings: Settings | None = None,
     name: str | None = None,
-    action: str | None = None,
+    action: Literal["ALLOW", "BLOCK"] | None = None,
     enabled: bool | None = None,
     logging: bool | None = None,
     ip_version: str | None = None,
@@ -708,8 +893,8 @@ async def update_firewall_policy(
     description: str | None = None,
     source_zone_id: str | None = None,
     destination_zone_id: str | None = None,
-    source_port: str | None = None,
-    destination_port: str | None = None,
+    source_port: str = "",
+    destination_port: str = "",
     source_port_group_id: str | None = None,
     destination_port_group_id: str | None = None,
     source_port_matching_type: str | None = None,
@@ -725,6 +910,12 @@ async def update_firewall_policy(
     source_match_opposite_ips: bool | None = None,
     destination_match_opposite_ips: bool | None = None,
     create_allow_respond: bool | None = None,
+    icmp_typename: str | None = None,
+    icmp_v6_typename: str | None = None,
+    match_ip_sec: bool | None = None,
+    match_opposite_protocol: bool | None = None,
+    connection_state_type: str | None = None,
+    connection_states: list[str] | None = None,
     confirm: bool | str = False,
     dry_run: bool | str = False,
 ) -> dict[str, Any]:
@@ -752,6 +943,8 @@ async def update_firewall_policy(
         ip_version: IPV4 / IPV6 / BOTH
         protocol: Transport protocol (all, tcp, udp, tcp_udp, icmpv6)
         description: Free-form description
+        source_zone_id: Override source zone (name, UUID, or internal ObjectId).
+        destination_zone_id: Override destination zone.
         source_port: Source port — single port "53" or range "9000-9010".
             Auto-sets ``source_port_matching_type=SPECIFIC``.
         destination_port: Destination port — same format as source_port.
@@ -765,6 +958,27 @@ async def update_firewall_policy(
         destination_port_matching_type: Same as source_port_matching_type.
         source_match_opposite_ports: Invert the source port match (NOT)
         destination_match_opposite_ports: Invert the destination port match
+        source_zone_id: New source zone — name, UUID, or ObjectId
+        destination_zone_id: New destination zone — name, UUID, or ObjectId
+        source_ips: Replace source IP/CIDR list (sets matching_target=IP)
+        destination_ips: Replace destination IP/CIDR list
+        source_network_ids: Replace source network ID list
+        destination_network_ids: Replace destination network ID list
+        source_client_macs: Replace source MAC list
+        destination_client_macs: Replace destination MAC list
+        source_match_opposite_ips: Invert the source IP match (NOT)
+        destination_match_opposite_ips: Invert the destination IP match
+        create_allow_respond: Create a paired stateful respond rule
+        icmp_typename: ICMP type name filter (e.g. "ANY", "echo"). Only
+            meaningful when ``protocol`` is icmp-related.
+        icmp_v6_typename: ICMPv6 type name filter (e.g. "ANY", "echo-request").
+        match_ip_sec: When True, match only IPsec-encapsulated traffic.
+        match_opposite_protocol: When True, invert the protocol match.
+        connection_state_type: Connection state matching mode — ALL,
+            RESPOND_ONLY, or CUSTOM. Use CUSTOM with ``connection_states``.
+        connection_states: List of conntrack states to match when
+            ``connection_state_type="CUSTOM"`` (e.g. ``["NEW", "ESTABLISHED",
+            "RELATED", "INVALID"]``). Must be non-empty when type is CUSTOM.
         confirm: REQUIRED True for mutating operations
         dry_run: Preview changes without applying
 
@@ -776,7 +990,12 @@ async def update_firewall_policy(
         ValueError: If confirmation not provided or an invalid value is supplied
         ResourceNotFoundError: If policy not found
     """
+    site_id = validate_site_id(site_id)
+    if settings is None:
+        raise ValueError("settings is required")
     _ensure_local_api(settings)
+    source_port_value = _normalize_port(source_port)
+    destination_port_value = _normalize_port(destination_port)
 
     confirm_bool = coerce_bool(confirm)
     dry_run_bool = coerce_bool(dry_run)
@@ -788,11 +1007,7 @@ async def update_firewall_policy(
         )
 
     # Validate overrides up-front so we fail fast before hitting the API.
-    action_upper: str | None = None
-    if action is not None:
-        action_upper = action.upper()
-        if action_upper not in ("ALLOW", "BLOCK"):
-            raise ValueError(f"Invalid action '{action}'. Must be ALLOW or BLOCK.")
+    action_upper = _validated_policy_action(action)
 
     ip_version_upper: str | None = None
     if ip_version is not None:
@@ -801,6 +1016,25 @@ async def update_firewall_policy(
             raise ValueError(
                 f"Invalid ip_version '{ip_version}'. Must be one of: {list(_VALID_IP_VERSIONS)}"
             )
+
+    if protocol is not None and protocol.lower() not in {"all", "tcp", "udp", "tcp_udp", "icmpv6"}:
+        raise ValueError(
+            f"Invalid protocol '{protocol}'. Must be one of: all, icmpv6, tcp, tcp_udp, udp."
+        )
+
+    connection_state_type_upper: str | None = None
+    if connection_state_type is not None:
+        connection_state_type_upper = connection_state_type.upper()
+        if connection_state_type_upper not in _VALID_CONNECTION_STATE_TYPES:
+            raise ValueError(
+                f"Invalid connection_state_type '{connection_state_type}'. "
+                f"Must be one of: {', '.join(_VALID_CONNECTION_STATE_TYPES)}"
+            )
+        if connection_state_type_upper == "CUSTOM" and not connection_states:
+            raise ValueError(
+                "connection_states must be non-empty when connection_state_type is 'CUSTOM'"
+            )
+    _validate_connection_state_options(connection_state_type_upper, connection_states)
 
     # Collect top-level overrides so we can both preview them and merge them.
     overrides: dict[str, Any] = {}
@@ -820,17 +1054,28 @@ async def update_firewall_policy(
         overrides["description"] = description
     if create_allow_respond is not None:
         overrides["create_allow_respond"] = create_allow_respond
+    if icmp_typename is not None:
+        overrides["icmp_typename"] = icmp_typename
+    if icmp_v6_typename is not None:
+        overrides["icmp_v6_typename"] = icmp_v6_typename
+    if match_ip_sec is not None:
+        overrides["match_ip_sec"] = match_ip_sec
+    if match_opposite_protocol is not None:
+        overrides["match_opposite_protocol"] = match_opposite_protocol
+    if connection_state_type_upper is not None:
+        overrides["connection_state_type"] = connection_state_type_upper
+        overrides["connection_states"] = connection_states or []
 
     # Validate / collect port overrides; these merge into the source and
     # destination sub-dicts inside the policy, not as top-level fields.
     source_port_overrides: dict[str, Any] | None = _collect_port_overrides(
-        port=source_port,
+        port=source_port_value,
         port_group_id=source_port_group_id,
         port_matching_type=source_port_matching_type,
         match_opposite_ports=source_match_opposite_ports,
     )
     destination_port_overrides: dict[str, Any] | None = _collect_port_overrides(
-        port=destination_port,
+        port=destination_port_value,
         port_group_id=destination_port_group_id,
         port_matching_type=destination_port_matching_type,
         match_opposite_ports=destination_match_opposite_ports,
@@ -884,6 +1129,15 @@ async def update_firewall_policy(
 
         # Normalize site UUID to short-name for API endpoint (Bug #73)
         normalized_site_id = client._site_uuid_to_name.get(site_id, site_id)
+
+        if source_network_ids or destination_network_ids:
+            source_network_ids, destination_network_ids = await _resolve_policy_network_lists(
+                client, normalized_site_id, source_network_ids, destination_network_ids
+            )
+            if source_network_ids is not None:
+                source_target_overrides["network_ids"] = source_network_ids
+            if destination_network_ids is not None:
+                destination_target_overrides["network_ids"] = destination_network_ids
 
         # Resolve zone identifiers to internal _ids (accepts name, UUID, or
         # ObjectId — same flexibility as create_firewall_policy).
@@ -963,10 +1217,11 @@ async def update_firewall_policy(
         return FirewallPolicy(**data).model_dump()
 
 
+@write_tool
 async def delete_firewall_policy(
     policy_id: str,
     site_id: str = "default",
-    settings: Settings = None,
+    settings: Settings | None = None,
     confirm: bool | str = False,
     dry_run: bool | str = False,
 ) -> dict[str, Any]:
@@ -989,6 +1244,9 @@ async def delete_firewall_policy(
         ValueError: If confirmation not provided or attempting to delete predefined rule
         ResourceNotFoundError: If policy not found
     """
+    site_id = validate_site_id(site_id)
+    if settings is None:
+        raise ValueError("settings is required")
     _ensure_local_api(settings)
 
     if not coerce_bool(dry_run) and not coerce_bool(confirm):
@@ -1051,4 +1309,126 @@ async def delete_firewall_policy(
             "status": "success",
             "policy_id": policy_id,
             "action": "deleted",
+        }
+
+
+@read_tool
+async def get_zone_policy_matrix(
+    site_id: str,
+    settings: Settings,
+) -> dict[str, Any]:
+    """Get a snapshot of the zone-based firewall policy matrix.
+
+    Fetches all firewall zones and all policies, then groups policies by
+    source/destination zone pair to give a full picture of the current
+    security posture.
+
+    Only available with local gateway API (api_type="local").
+
+    Note:
+        The v2 policies API uses MongoDB ObjectIDs for zone_id fields, while
+        the integration v1 zones API uses UUIDs. These two ID spaces cannot be
+        automatically joined — both are returned so you have both the zone names
+        (from v1) and the policy groupings (by v2 ObjectID). Use list_firewall_zones
+        alongside this result to identify which zone name corresponds to which zone_id.
+
+    Args:
+        site_id: Site identifier (default: "default")
+        settings: Application settings
+
+    Returns:
+        Dictionary with:
+        - zones: list of zone objects from the integration API (with names)
+        - matrix: list of zone-pair entries, each with source_zone_id,
+          destination_zone_id, policy_count, and policies list
+        - summary: counts of total zones, policies, and covered zone pairs
+
+    Raises:
+        NotImplementedError: When using cloud API
+    """
+    site_id = validate_site_id(site_id)
+    _ensure_local_api(settings)
+
+    async with UniFiClient(settings) as client:
+        logger.info(f"Building zone policy matrix for site {site_id}")
+
+        if not client.is_authenticated:
+            await client.authenticate()
+
+        # Resolve the site UUID required by the integration v1 zones endpoint
+        resolved_site_id = await client.resolve_site_id(site_id)
+
+        # Fetch zones (integration v1) and policies (v2) concurrently —
+        # the two requests are independent so we can run them in parallel.
+        zones_endpoint = settings.get_integration_path(f"sites/{resolved_site_id}/firewall/zones")
+        policies_endpoint = f"{settings.get_v2_api_path(site_id)}/firewall-policies"
+
+        zones_response, policies_response = await asyncio.gather(
+            client.get(zones_endpoint),
+            client.get(policies_endpoint),
+        )
+
+        zones_data = (
+            zones_response.get("data", []) if isinstance(zones_response, dict) else zones_response
+        )
+        policies_data = (
+            policies_response
+            if isinstance(policies_response, list)
+            else policies_response.get("data", [])
+        )
+
+        # Build zone summaries
+        zones = [
+            {
+                "id": z.get("id"),
+                "name": z.get("name"),
+                "network_count": len(z.get("networkIds", [])),
+            }
+            for z in zones_data
+        ]
+
+        # Group policies by (source_zone_id, destination_zone_id)
+        pairs: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        for policy in policies_data:
+            src = policy.get("source", {}).get("zone_id")
+            dst = policy.get("destination", {}).get("zone_id")
+            if not src or not dst:
+                continue
+            key = (src, dst)
+            if key not in pairs:
+                pairs[key] = []
+            pairs[key].append(
+                {
+                    "id": policy.get("_id"),
+                    "name": policy.get("name"),
+                    "action": policy.get("action"),
+                    "enabled": policy.get("enabled"),
+                    "predefined": policy.get("predefined", False),
+                }
+            )
+
+        matrix = [
+            {
+                "source_zone_id": src,
+                "destination_zone_id": dst,
+                "policy_count": len(policies),
+                "policies": policies,
+            }
+            for (src, dst), policies in sorted(pairs.items())
+        ]
+
+        return {
+            "zones": zones,
+            "matrix": matrix,
+            "summary": {
+                "total_zones": len(zones),
+                "total_policies": len(policies_data),
+                "zone_pairs_with_policies": len(matrix),
+            },
+            "note": (
+                "zone_ids in the matrix use v2 MongoDB ObjectIDs; "
+                "zone ids in the zones list use integration v1 UUIDs — "
+                "they cannot be automatically joined. "
+                "Use policy names and zone names to correlate manually."
+            ),
         }

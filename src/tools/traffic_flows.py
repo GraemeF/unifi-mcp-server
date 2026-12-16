@@ -4,21 +4,30 @@ The UniFi Integration API (``/proxy/network/integration/v1/...``) does **not**
 expose traffic flow data on any documented endpoint or firmware. Flow data is
 only available via the local private v2 endpoint
 ``POST /proxy/network/v2/api/site/{site_id}/traffic-flows``, which is the
-endpoint the UniFi Network web UI uses internally. It returns up to 50 of the
-most recently-completed flows with full source/destination metadata, matched
-firewall policies, byte counters, and risk classification.
+endpoint the UniFi Network web UI uses internally. It returns completed flows
+with full source/destination metadata, matched firewall policies, byte
+counters, and risk classification.
 
 Key constraints of the v2 endpoint, verified live against a UDM Pro running
-UniFi Network 10.2.x:
+UniFi Network 10.2.x and 10.6.109:
 
-* Hard cap at 50 flows per call; ``limit`` / ``offset`` / ``page_size`` /
-  ``duration`` / ``start`` parameters are accepted but ignored.
-* The response is a rolling snapshot of the latest completed flows, so
-  repeated calls return different IDs as new flows arrive.
-* Server-side filter keys (``source_zone_ids``, ``protocols``, ``actions``,
-  ``risks``, etc.) are accepted but **non-functional** — they pass syntax
-  validation but do not actually narrow the result set. All filtering must
-  therefore be performed client-side after fetching the sample.
+* An empty request body returns the 50 most-recently completed flows. The
+  snake_case parameters ``limit`` / ``offset`` / ``page_size`` /
+  ``duration`` / ``start`` are accepted but ignored.
+* The web UI's own camelCase parameters do work (verified on 10.6.109):
+  ``pageNumber`` / ``pageSize`` (up to 500) page through the history, the
+  response carries ``has_next`` / ``total_page_count``, and
+  ``timestampFrom`` / ``timestampTo`` (epoch ms) bound the time window.
+  ``search_text`` (e.g. a MAC) and ``direction`` (e.g. ``["outgoing"]``)
+  narrow the result server-side. ``search_text`` also matches flows *to*
+  the searched address, so the client-side filters still run afterwards.
+* The default call is a rolling snapshot of the latest completed flows, so
+  repeated calls return different IDs as new flows arrive. Pass ``hours`` or
+  ``max_flows`` to the fetch tools to page through a time window instead.
+* Other server-side filter keys (``source_zone_ids``, ``protocols``,
+  ``actions``, ``risks``, etc.) are accepted but **non-functional** — they
+  pass syntax validation but do not actually narrow the result set. All other
+  filtering is therefore performed client-side after fetching.
 
 Because this endpoint is only reachable via the local gateway proxy, every
 function in this module calls :func:`_ensure_local_api` and raises
@@ -30,7 +39,7 @@ from __future__ import annotations
 import csv
 import json
 from collections.abc import Iterable
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from io import StringIO
 from typing import Any
 from uuid import uuid4
@@ -47,11 +56,15 @@ from ..models.traffic_flow import (
 from ..utils import (
     APIError,
     ResourceNotFoundError,
+    ValidationError,
     audit_action,
     get_logger,
     sanitize_log_message,
     validate_confirmation,
+    validate_site_id,
 )
+from ..utils.tool_kind import read_tool, write_tool
+from ..utils.validators import validate_path_segment
 
 logger = get_logger(__name__)
 
@@ -72,17 +85,23 @@ def _ensure_local_api(settings: Settings) -> None:
         )
 
 
-async def _fetch_raw_flows(
-    client: UniFiClient, settings: Settings, site_id: str
-) -> list[dict[str, Any]]:
-    """Hit the v2 traffic-flows endpoint and return the raw flow dicts.
+_PAGE_SIZE = 500
+_DEFAULT_MAX_FLOWS = 5000
+_MAX_FLOWS_LIMIT = 50000
 
-    The endpoint ignores pagination/filter params so we always send an empty
-    body and apply filtering client-side in the public wrappers below.
-    """
-    normalized_site_id = client._site_uuid_to_name.get(site_id, site_id)
-    endpoint = f"{settings.get_v2_api_path(normalized_site_id)}/traffic-flows"
-    response = await client.post(endpoint, json_data={})
+
+def _validate_window(hours: int | None, max_flows: int | None) -> None:
+    """Reject a time window or flow cap the paged fetch cannot honour."""
+    if hours is not None and hours < 1:
+        raise ValidationError(f"hours must be at least 1, got {hours}")
+    if max_flows is not None and not 1 <= max_flows <= _MAX_FLOWS_LIMIT:
+        raise ValidationError(
+            f"max_flows must be between 1 and {_MAX_FLOWS_LIMIT}, got {max_flows}"
+        )
+
+
+def _extract_flows(response: Any) -> list[dict[str, Any]]:
+    """Return the flow dicts from a bare-list or ``{"data": [...]}`` response."""
     if isinstance(response, list):
         return [f for f in response if isinstance(f, dict)]
     if isinstance(response, dict):
@@ -90,6 +109,92 @@ async def _fetch_raw_flows(
         if isinstance(inner, list):
             return [f for f in inner if isinstance(f, dict)]
     return []
+
+
+async def _fetch_raw_flow_by_id(
+    client: UniFiClient,
+    settings: Settings,
+    site_id: str,
+    flow_id: str,
+) -> dict[str, Any] | None:
+    """Fetch one flow by id, or None when the controller does not have it.
+
+    The v2 endpoint does have a per-flow lookup:
+    ``GET /proxy/network/v2/api/site/{site}/traffic-flows/{flow_id}`` answers
+    200 with the same object the list route returns, and 404 for an id the
+    controller does not know. Verified live 2026-11-21 against Network
+    10.6.111.
+    """
+    normalized_site_id = client._site_uuid_to_name.get(site_id, site_id)
+    endpoint = f"{settings.get_v2_api_path(normalized_site_id)}/traffic-flows/{flow_id}"
+    try:
+        response = await client.get(endpoint)
+    except ResourceNotFoundError:
+        # Only the controller's 404 means "no such flow". ResourceNotFoundError
+        # subclasses APIError, so catching APIError here would swallow 5xx,
+        # 429 and auth failures and report them as a missing flow.
+        return None
+    if not isinstance(response, dict):
+        return None
+    data = response.get("data")
+    if isinstance(data, dict):
+        return data
+    return response or None
+
+
+async def _fetch_raw_flows(
+    client: UniFiClient,
+    settings: Settings,
+    site_id: str,
+    *,
+    hours: int | None = None,
+    max_flows: int | None = None,
+    search_text: str | None = None,
+    direction: str | None = None,
+) -> list[dict[str, Any]]:
+    """Hit the v2 traffic-flows endpoint and return the raw flow dicts.
+
+    Without ``hours`` and ``max_flows`` this sends an empty body and returns
+    the 50 most-recent completed flows. With either, it pages through the
+    endpoint (``pageNumber`` / ``pageSize``), bounded by the last ``hours``
+    and capped at ``max_flows`` (default 5000), and passes ``search_text``
+    and ``direction`` as server-side pre-filters. The public wrappers apply
+    the full client-side filtering afterwards in both modes.
+
+    Paging stops at the first short or empty page. ``UniFiClient`` normalizes
+    responses to ``{"data": [...]}`` and drops the endpoint's ``has_next``,
+    so a full page is the only reliable "more to come" signal; an explicit
+    ``has_next: false`` is still honoured when a response carries it.
+    """
+    normalized_site_id = client._site_uuid_to_name.get(site_id, site_id)
+    endpoint = f"{settings.get_v2_api_path(normalized_site_id)}/traffic-flows"
+    if hours is None and max_flows is None:
+        return _extract_flows(await client.post(endpoint, json_data={}))
+
+    cap = max_flows or _DEFAULT_MAX_FLOWS
+    page_size = min(_PAGE_SIZE, cap)
+    body: dict[str, Any] = {"pageSize": page_size}
+    if hours is not None:
+        now_ms = int(datetime.now(UTC).timestamp() * 1000)
+        body["timestampFrom"] = now_ms - hours * 3_600_000
+        body["timestampTo"] = now_ms
+    if search_text:
+        body["search_text"] = search_text
+    if direction:
+        body["direction"] = [direction]
+
+    flows: list[dict[str, Any]] = []
+    page_number = 0
+    while len(flows) < cap:
+        response = await client.post(endpoint, json_data={**body, "pageNumber": page_number})
+        page = _extract_flows(response)
+        flows.extend(page)
+        if len(page) < page_size:
+            break
+        if isinstance(response, dict) and response.get("has_next") is False:
+            break
+        page_number += 1
+    return flows[:cap]
 
 
 def _parse_flow(raw: dict[str, Any]) -> TrafficFlow:
@@ -173,17 +278,29 @@ def _flow_matches(
 async def _get_filtered_flows(
     site_id: str,
     settings: Settings,
+    *,
+    hours: int | None = None,
+    max_flows: int | None = None,
     **filters: Any,
 ) -> list[TrafficFlow]:
-    """Fetch the latest 50 flows and apply client-side filters."""
+    """Fetch flows (latest 50, or a paged window) and apply client-side filters."""
     _ensure_local_api(settings)
+    _validate_window(hours, max_flows)
 
     async with UniFiClient(settings) as client:
         if not client.is_authenticated:
             await client.authenticate()
 
         try:
-            raw_flows = await _fetch_raw_flows(client, settings, site_id)
+            raw_flows = await _fetch_raw_flows(
+                client,
+                settings,
+                site_id,
+                hours=hours,
+                max_flows=max_flows,
+                search_text=filters.get("source_mac"),
+                direction=filters.get("direction"),
+            )
         except APIError:
             logger.exception(
                 sanitize_log_message(f"Failed to fetch traffic flows for site {site_id}")
@@ -207,6 +324,7 @@ async def _get_filtered_flows(
 # --------------------------------------------------------------------------- #
 
 
+@read_tool
 async def get_traffic_flows(
     site_id: str,
     settings: Settings,
@@ -225,12 +343,17 @@ async def get_traffic_flows(
     min_bytes: int | None = None,
     client_name_contains: str | None = None,
     limit: int | None = None,
+    hours: int | None = None,
+    max_flows: int | None = None,
 ) -> list[dict[str, Any]]:
     """Retrieve recent traffic flows from the UniFi controller.
 
-    Fetches up to 50 most-recent completed flows from the local v2 endpoint
-    and applies client-side filters. All filter parameters are optional; pass
-    any combination to narrow the result set.
+    By default fetches the 50 most-recent completed flows from the local v2
+    endpoint. Pass ``hours`` and/or ``max_flows`` to page through a longer
+    window instead; ``source_mac`` and ``direction`` are then also sent as
+    server-side pre-filters. Client-side filters apply in both modes. All
+    filter parameters are optional; pass any combination to narrow the
+    result set.
 
     Args:
         site_id: Site identifier
@@ -256,14 +379,21 @@ async def get_traffic_flows(
         min_bytes: Only include flows with at least this many total bytes
         client_name_contains: Substring match against source client_name
         limit: Cap on the number of returned flows (after filtering)
+        hours: Page through the flows completed in the last ``hours``
+            (at least 1) instead of the latest-50 snapshot
+        max_flows: Upper bound on flows fetched in paged mode, before
+            client-side filtering (1-50000, default 5000)
 
     Returns:
         List of flow dictionaries. Each dict has the full v2 schema —
         ``source``, ``destination``, ``traffic_data``, ``policies``, etc.
     """
+    site_id = validate_site_id(site_id)
     flows = await _get_filtered_flows(
         site_id,
         settings,
+        hours=hours,
+        max_flows=max_flows,
         source_mac=source_mac,
         source_ip=source_ip,
         source_zone_name=source_zone_name,
@@ -288,6 +418,7 @@ async def get_traffic_flows(
     return results
 
 
+@read_tool
 async def get_flow_statistics(
     site_id: str,
     settings: Settings,
@@ -299,10 +430,12 @@ async def get_flow_statistics(
 ) -> dict[str, Any]:
     """Aggregate statistics over the current flow sample.
 
-    The result describes the rolling 50-flow snapshot (optionally narrowed
-    by the same client-side filters as :func:`get_traffic_flows`). There is
-    no "time range" — the v2 endpoint does not support historical windows.
+    The result describes the rolling snapshot of completed flows (optionally
+    narrowed by the same client-side filters as :func:`get_traffic_flows`).
+    This tool has no time-window parameter; use :func:`get_traffic_flows`
+    with ``hours`` / ``max_flows`` for a windowed sample.
     """
+    site_id = validate_site_id(site_id)
     flows = await _get_filtered_flows(
         site_id,
         settings,
@@ -348,21 +481,37 @@ async def get_flow_statistics(
     return stats.model_dump()
 
 
+@read_tool
 async def get_traffic_flow_details(
     site_id: str,
     flow_id: str,
     settings: Settings,
 ) -> dict[str, Any]:
-    """Find a specific flow in the current 50-flow snapshot.
+    """Find a specific flow by id.
 
-    Raises :class:`ResourceNotFoundError` if the flow has rolled out of the
-    window (the v2 endpoint has no "fetch by id" lookup).
+    The v2 endpoint has a per-flow lookup
+    (``GET /traffic-flows/{flow_id}``, live-verified 2026-11-21 against
+    Network 10.6.111), so the flow is fetched directly instead of being
+    hunted for in the 50-flow list window. The list is still scanned as a
+    fallback, for a controller that serves the flow in the window but not by
+    id.
+
+    Raises :class:`ResourceNotFoundError` if the controller has no such flow.
     """
+    site_id = validate_site_id(site_id)
+    # The id becomes a path segment in the lookup URL, so it is validated as
+    # one: a value containing "/" or ".." would otherwise redirect the request
+    # to another endpoint on the same controller.
+    flow_id = validate_path_segment(flow_id, "flow_id")
     _ensure_local_api(settings)
 
     async with UniFiClient(settings) as client:
         if not client.is_authenticated:
             await client.authenticate()
+
+        raw = await _fetch_raw_flow_by_id(client, settings, site_id, flow_id)
+        if raw is not None:
+            return _parse_flow(raw).model_dump(by_alias=True)
 
         raw_flows = await _fetch_raw_flows(client, settings, site_id)
         for raw in raw_flows:
@@ -372,6 +521,7 @@ async def get_traffic_flow_details(
         raise ResourceNotFoundError("traffic_flow", flow_id)
 
 
+@read_tool
 async def get_top_flows(
     site_id: str,
     settings: Settings,
@@ -381,8 +531,12 @@ async def get_top_flows(
     """Return the top N flows in the current sample, sorted by volume.
 
     Args:
+        site_id: Site identifier
+        settings: Application settings
+        limit: Maximum number of flows to return (default 10)
         sort_by: ``"bytes"`` (default), ``"packets"``, or ``"duration"``.
     """
+    site_id = validate_site_id(site_id)
     flows = await _get_filtered_flows(site_id, settings)
 
     def _key(flow: TrafficFlow) -> int:
@@ -396,6 +550,7 @@ async def get_top_flows(
     return [flow.model_dump(by_alias=True) for flow in sorted_flows]
 
 
+@read_tool
 async def get_flow_risks(
     site_id: str,
     settings: Settings,
@@ -407,6 +562,7 @@ async def get_flow_risks(
     ``high``/``critical``). ``min_risk_level`` keeps everything at or above
     the given level.
     """
+    site_id = validate_site_id(site_id)
     order = {"low": 1, "medium": 2, "high": 3, "critical": 4}
     threshold = order.get((min_risk_level or "").lower(), 0)
 
@@ -415,18 +571,24 @@ async def get_flow_risks(
     return [flow.model_dump(by_alias=True) for flow in matching]
 
 
+@read_tool
 async def filter_traffic_flows(
     site_id: str,
     settings: Settings,
     filter_expression: str,
     limit: int | None = None,
+    hours: int | None = None,
+    max_flows: int | None = None,
 ) -> list[dict[str, Any]]:
     """Client-side filter by a simple ``key=value`` expression list.
 
     Accepts comma-separated ``key=value`` pairs, for example
     ``"protocol=UDP,destination_zone_name=External,min_bytes=1000"``. Any
-    key recognised by :func:`get_traffic_flows` may be used.
+    filter key recognised by :func:`get_traffic_flows` may be used.
+    ``hours`` and ``max_flows`` select the paged window as in
+    :func:`get_traffic_flows`.
     """
+    site_id = validate_site_id(site_id)
     parsed: dict[str, Any] = {}
     for chunk in (part.strip() for part in filter_expression.split(",")):
         if not chunk or "=" not in chunk:
@@ -442,16 +604,28 @@ async def filter_traffic_flows(
         else:
             parsed[key] = value
 
-    return await get_traffic_flows(site_id, settings, limit=limit, **parsed)
+    return await get_traffic_flows(
+        site_id, settings, limit=limit, hours=hours, max_flows=max_flows, **parsed
+    )
 
 
+@read_tool
 async def get_client_flow_aggregation(
     site_id: str,
     client_mac: str,
     settings: Settings,
+    hours: int | None = None,
+    max_flows: int | None = None,
 ) -> dict[str, Any]:
-    """Aggregate the current flow sample for a specific client MAC."""
-    flows = await _get_filtered_flows(site_id, settings, source_mac=client_mac)
+    """Aggregate the flow sample for a specific client MAC.
+
+    The sample is the latest-50 snapshot, or with ``hours`` / ``max_flows``
+    the paged window as in :func:`get_traffic_flows`.
+    """
+    site_id = validate_site_id(site_id)
+    flows = await _get_filtered_flows(
+        site_id, settings, hours=hours, max_flows=max_flows, source_mac=client_mac
+    )
 
     if not flows:
         return ClientFlowAggregation(
@@ -482,6 +656,7 @@ async def get_client_flow_aggregation(
     ).model_dump()
 
 
+@read_tool
 async def get_flow_analytics(
     site_id: str,
     settings: Settings,
@@ -492,6 +667,7 @@ async def get_flow_analytics(
     destinations in a single call. Thin wrapper over
     :func:`get_flow_statistics` with an additional risk breakdown.
     """
+    site_id = validate_site_id(site_id)
     stats = await get_flow_statistics(site_id, settings)
     flows = await _get_filtered_flows(site_id, settings)
 
@@ -504,6 +680,7 @@ async def get_flow_analytics(
     return stats
 
 
+@read_tool
 async def export_traffic_flows(
     site_id: str,
     settings: Settings,
@@ -511,6 +688,7 @@ async def export_traffic_flows(
     max_records: int | None = None,
 ) -> str:
     """Serialise the current flow sample to JSON or CSV."""
+    site_id = validate_site_id(site_id)
     if export_format not in {"json", "csv"}:
         raise ValueError("export_format must be 'json' or 'csv'")
 
@@ -565,6 +743,7 @@ async def export_traffic_flows(
     return buf.getvalue()
 
 
+@read_tool
 async def find_flows_for_rule_reference(
     site_id: str,
     settings: Settings,
@@ -614,6 +793,7 @@ async def find_flows_for_rule_reference(
     Returns:
         List of lightweight match records suitable for rendering to the user.
     """
+    site_id = validate_site_id(site_id)
     flows = await _get_filtered_flows(
         site_id,
         settings,
@@ -698,6 +878,7 @@ def _flow_to_reference_match(flow: TrafficFlow) -> FlowRuleReferenceMatch:
 # --------------------------------------------------------------------------- #
 
 
+@read_tool
 async def get_flow_trends(
     site_id: str,
     settings: Settings,
@@ -706,18 +887,23 @@ async def get_flow_trends(
 ) -> list[dict[str, Any]]:
     """Historical trends — **not supported** on the v2 endpoint.
 
-    The v2 ``traffic-flows`` endpoint returns a rolling snapshot of the 50
-    most-recent completed flows; there is no historical query capability.
-    For aggregated time-series over longer windows, use the ``stat/report/*``
-    endpoints via other MCP tools (e.g. client bandwidth history).
+    The v2 ``traffic-flows`` endpoint returns raw completed flow records
+    and exposes no aggregation or interval buckets, so there is no trend
+    time-series to read. For aggregated time-series over longer windows,
+    use the ``stat/report/*`` endpoints via other MCP tools (e.g. client
+    bandwidth history). To page a window of raw flow records instead, pass
+    ``hours`` / ``max_flows`` to :func:`get_traffic_flows`.
     """
+    site_id = validate_site_id(site_id)
     raise NotImplementedError(
         "get_flow_trends is not supported: the v2 traffic-flows endpoint "
-        "does not expose historical time-series data. Use stat/report-based "
-        "tools for bandwidth trends."
+        "returns individual flow records with no aggregation or interval "
+        "buckets, so it exposes no historical time-series data. Use "
+        "stat/report-based tools for bandwidth trends."
     )
 
 
+@read_tool
 async def stream_traffic_flows(
     site_id: str,
     settings: Settings,
@@ -726,17 +912,21 @@ async def stream_traffic_flows(
 ) -> Any:
     """Streaming — **not supported** on the v2 endpoint.
 
-    With the hard 50-flow cap the endpoint can't be used as a streaming
-    source — fast networks roll through that window in well under a second.
+    The v2 ``traffic-flows`` endpoint has no persistent connection and no
+    server-push mechanism, so it cannot deliver a live stream; a polling
+    client is the only option. The paged fetch (``hours`` / ``max_flows``)
+    covers a window of *completed* flows, not the live tail.
     Use :func:`get_traffic_flows` on a poll schedule instead.
     """
+    site_id = validate_site_id(site_id)
     raise NotImplementedError(
         "stream_traffic_flows is not supported: the v2 traffic-flows endpoint "
-        "caps responses at 50 flows with no pagination, so a streaming view "
-        "drops flows on busy networks. Poll get_traffic_flows instead."
+        "has no persistent connection and no server-push mechanism, so it "
+        "cannot deliver a live stream. Poll get_traffic_flows instead."
     )
 
 
+@read_tool
 async def get_connection_states(
     site_id: str,
     settings: Settings,
@@ -746,6 +936,7 @@ async def get_connection_states(
     The v2 ``traffic-flows`` endpoint reports already-completed flows with
     start/end timestamps, not a live connection table.
     """
+    site_id = validate_site_id(site_id)
     raise NotImplementedError(
         "get_connection_states is not supported: the v2 traffic-flows "
         "endpoint does not report explicit connection states. It returns "
@@ -758,6 +949,17 @@ async def get_connection_states(
 # --------------------------------------------------------------------------- #
 
 
+# The block_flow_* tools create their rules through the LEGACY
+# rest/firewallrule surface (create_firewall_rule in firewall.py). On a
+# Zone-Based-Firewall-migrated site that surface rejects writes outright
+# (HTTP 400 in every rule_index band, verified live on Network 10.6.109 —
+# .analysis-reports/live-controller-10.6-baseline-2026-10-29/report.md),
+# so these tools fail there with a loud APIError rather than blocking
+# anything; routing them to the v2 policy surface instead is tracked as
+# follow-up work under Phase 8 / N1.
+
+
+@write_tool
 async def block_flow_source_ip(
     site_id: str,
     flow_id: str,
@@ -767,7 +969,12 @@ async def block_flow_source_ip(
     confirm: bool | str = False,
     dry_run: bool | str = False,
 ) -> dict[str, Any]:
-    """Create a firewall rule blocking the source IP of a specific flow."""
+    """Create a firewall rule blocking the source IP of a specific flow.
+
+    Uses the legacy ``rest/firewallrule`` surface — on a ZBF-migrated
+    site that write is rejected (see the module note above).
+    """
+    site_id = validate_site_id(site_id)
     validate_confirmation(confirm, "block flow source IP", dry_run)
 
     flow_dict = await get_traffic_flow_details(site_id, flow_id, settings)
@@ -787,6 +994,7 @@ async def block_flow_source_ip(
     )
 
 
+@write_tool
 async def block_flow_destination_ip(
     site_id: str,
     flow_id: str,
@@ -796,7 +1004,12 @@ async def block_flow_destination_ip(
     confirm: bool | str = False,
     dry_run: bool | str = False,
 ) -> dict[str, Any]:
-    """Create a firewall rule blocking the destination IP of a specific flow."""
+    """Create a firewall rule blocking the destination IP of a specific flow.
+
+    Uses the legacy ``rest/firewallrule`` surface — on a ZBF-migrated
+    site that write is rejected (see the module note above).
+    """
+    site_id = validate_site_id(site_id)
     validate_confirmation(confirm, "block flow destination IP", dry_run)
 
     flow_dict = await get_traffic_flow_details(site_id, flow_id, settings)
@@ -816,6 +1029,7 @@ async def block_flow_destination_ip(
     )
 
 
+@write_tool
 async def block_flow_application(
     site_id: str,
     flow_id: str,
@@ -831,7 +1045,11 @@ async def block_flow_application(
     ("DNS", "OTHER", etc.) rather than a DPI application id, so this tool
     falls back to blocking the destination IP when no distinct application
     can be inferred.
+
+    Uses the legacy ``rest/firewallrule`` surface — on a ZBF-migrated
+    site that write is rejected (see the module note above).
     """
+    site_id = validate_site_id(site_id)
     validate_confirmation(confirm, "block flow application", dry_run)
 
     flow_dict = await get_traffic_flow_details(site_id, flow_id, settings)
@@ -873,10 +1091,10 @@ async def _create_block_action(
 
     rule_name = f"{rule_name_prefix}_{blocked_target.replace(':', '_')[:24]}"
     action_id = str(uuid4())
-    created_at = datetime.now(timezone.utc).isoformat()
+    created_at = datetime.now(UTC).isoformat()
     expires_at = None
     if duration == "temporary" and expires_in_hours:
-        expires_at = (datetime.now(timezone.utc) + timedelta(hours=expires_in_hours)).isoformat()
+        expires_at = (datetime.now(UTC) + timedelta(hours=expires_in_hours)).isoformat()
 
     if dry_run:
         logger.info(sanitize_log_message(f"[DRY RUN] Would block {block_type}={blocked_target}"))

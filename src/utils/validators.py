@@ -1,5 +1,6 @@
 """Input validation functions for UniFi MCP Server."""
 
+import ipaddress
 import logging
 import re
 
@@ -32,30 +33,58 @@ def validate_mac_address(mac: str) -> str:
 
 
 def validate_ip_address(ip: str) -> str:
-    """Validate IPv4 address.
+    """Validate an IPv4 address in dotted-quad form.
+
+    Parsed with :mod:`ipaddress`, which accepts only four ASCII decimal octets
+    of 0-255 without leading zeros. Whitespace, signs, ``_`` digit separators,
+    non-ASCII digits and octal-looking octets such as ``010`` are rejected
+    rather than passed on to the controller.
 
     Args:
         ip: IP address string
 
     Returns:
-        Validated IP address
+        The address in canonical dotted-quad form
 
     Raises:
         ValidationError: If IP address is invalid
     """
-    parts = ip.split(".")
-    if len(parts) != 4:
-        raise ValidationError(f"Invalid IP address format: {ip}")
-
+    # ipaddress also accepts integers (3232235786 -> 192.168.1.10), so insist on str.
+    if not isinstance(ip, str):
+        raise ValidationError(f"Invalid IP address format: {ip!r}")
     try:
-        for part in parts:
-            num = int(part)
-            if num < 0 or num > 255:
-                raise ValidationError(f"Invalid IP address octet: {part}")
+        return str(ipaddress.IPv4Address(ip))
     except ValueError as e:
-        raise ValidationError(f"Invalid IP address format: {ip}") from e
+        raise ValidationError(f"Invalid IP address format: {ip!r}") from e
 
-    return ip
+
+def validate_ip_or_cidr(value: str) -> str:
+    """Validate an IPv4 address or an IPv4 network in CIDR form.
+
+    A value without ``/`` is validated as an address. A value with ``/`` must
+    have a valid address and a prefix length of 0-32 (or a netmask); host bits
+    are cleared, so ``192.168.1.10/24`` becomes ``192.168.1.0/24``.
+
+    Args:
+        value: Address (``192.168.1.10``) or network (``192.168.1.0/24``)
+
+    Returns:
+        The address or network in canonical form
+
+    Raises:
+        ValidationError: If the value is not a valid address or network
+    """
+    if not isinstance(value, str):
+        raise ValidationError(f"Invalid IP address or CIDR: {value!r}")
+    if "/" not in value:
+        try:
+            return validate_ip_address(value)
+        except ValidationError as e:
+            raise ValidationError(f"Invalid IP address or CIDR: {value!r}") from e
+    try:
+        return str(ipaddress.IPv4Network(value, strict=False))
+    except ValueError as e:
+        raise ValidationError(f"Invalid IP address or CIDR: {value!r}") from e
 
 
 def validate_port(port: int) -> int:
@@ -70,8 +99,9 @@ def validate_port(port: int) -> int:
     Raises:
         ValidationError: If port is invalid
     """
-    if not isinstance(port, int) or port < 1 or port > 65535:
-        raise ValidationError(f"Invalid port number: {port}")
+    # bool is a subclass of int; without this check True passes as port 1.
+    if isinstance(port, bool) or not isinstance(port, int) or port < 1 or port > 65535:
+        raise ValidationError(f"Invalid port number: {port!r}")
 
     return port
 
@@ -124,12 +154,126 @@ def validate_device_id(device_id: str) -> str:
         raise ValidationError("Device ID cannot be empty")
 
     lowered = device_id.lower()
-    if not (_OBJECT_ID_RE.match(lowered) or _UUID_RE.match(lowered)):
+    if not (_OBJECT_ID_RE.fullmatch(lowered) or _UUID_RE.fullmatch(lowered)):
         raise ValidationError(
             f"Invalid device ID format: {device_id} (expected 24-hex ObjectId or UUID)"
         )
 
     return lowered
+
+
+def validate_object_id(value: str, field: str = "ID") -> str:
+    """Validate a controller object ID before it is used in a request path.
+
+    Accepts the same two ID spaces as :func:`validate_device_id`: 24-character
+    hex MongoDB ObjectIds and UUIDs. Anything else, including ``/``, ``..`` and
+    query characters, is rejected so the ID cannot retarget the request.
+
+    Args:
+        value: Object identifier supplied by the caller
+        field: Name of the argument, used in error messages
+
+    Returns:
+        The validated, lowercased ID
+
+    Raises:
+        ValidationError: If the ID matches neither format
+    """
+    if not value or not isinstance(value, str):
+        raise ValidationError(f"{field} cannot be empty")
+
+    lowered = value.lower()
+    if not (_OBJECT_ID_RE.fullmatch(lowered) or _UUID_RE.fullmatch(lowered)):
+        raise ValidationError(
+            f"Invalid {field} format: {value!r} (expected 24-hex ObjectId or UUID)"
+        )
+
+    return lowered
+
+
+_PATH_SEGMENT_RE = re.compile(r"[A-Za-z0-9._~:-]{1,256}")
+
+
+def validate_path_segment(value: str, field: str = "ID") -> str:
+    """Validate a free-form identifier that becomes one path segment.
+
+    For identifiers that are not ObjectIds or UUIDs, such as user-defined Protect
+    alarm webhook IDs or Site Manager console IDs. Surrounding whitespace is
+    stripped. Only RFC 3986 unreserved characters and ``:`` are allowed, and a
+    value made only of dots is refused, so the ID stays a single plain segment.
+
+    Args:
+        value: Identifier supplied by the caller
+        field: Name of the argument, used in error messages
+
+    Returns:
+        The stripped identifier
+
+    Raises:
+        ValidationError: If the identifier is empty, is ``.``/``..``-like, or has
+            characters outside ``[A-Za-z0-9._~:-]``
+    """
+    if not isinstance(value, str) or not value.strip():
+        raise ValidationError(f"{field} cannot be empty")
+
+    stripped = value.strip()
+    if not _PATH_SEGMENT_RE.fullmatch(stripped) or not stripped.strip("."):
+        raise ValidationError(
+            f"Invalid {field}: {value!r} "
+            "(allowed: letters, digits, '.', '_', '~', ':', '-'; not '.' or '..')"
+        )
+
+    return stripped
+
+
+_PROXY_PATH_MAX_LEN = 2048
+
+
+def validate_proxy_path(path: str) -> str:
+    """Validate a sub-path forwarded through a proxy passthrough tool.
+
+    The path is appended to a fixed proxy prefix, for example
+    ``connector/consoles/{console_id}/proxy/network/``. HTTP clients resolve
+    ``.`` and ``..`` segments, so ``../../../v1/hosts`` would escape the prefix
+    and reach any endpoint the token can, and ``?``, ``#`` and ``%`` would let a
+    caller smuggle a query, a fragment or an encoded traversal into the URL.
+
+    Leading slashes are stripped. Every segment must match
+    ``[A-Za-z0-9._~:-]`` and must not be ``.`` or ``..``. Empty segments
+    (``a//b``) are refused, apart from a single trailing slash. Query
+    parameters belong in the tool's ``params`` argument.
+
+    Args:
+        path: Sub-path supplied by the caller
+
+    Returns:
+        The path without leading slashes
+
+    Raises:
+        ValidationError: If the path is empty, too long, or has a segment that
+            is not allowed
+    """
+    if not isinstance(path, str) or not path.strip():
+        raise ValidationError("path must not be empty")
+
+    normalised = path.lstrip("/")
+    if not normalised:
+        raise ValidationError("path must not be empty")
+    if len(normalised) > _PROXY_PATH_MAX_LEN:
+        raise ValidationError(f"path is longer than {_PROXY_PATH_MAX_LEN} characters")
+
+    segments = normalised.split("/")
+    if segments[-1] == "":
+        segments = segments[:-1]
+    for segment in segments:
+        if segment in (".", "..") or not _PATH_SEGMENT_RE.fullmatch(segment):
+            raise ValidationError(
+                f"Invalid path: {path!r}. Each segment may use only letters, digits, "
+                "'.', '_', '~', ':' and '-', and may not be empty, '.' or '..'. "
+                "Pass query parameters in params, not in the path."
+            )
+
+    return normalised
 
 
 def coerce_bool(value: bool | str | None) -> bool:
@@ -198,3 +342,41 @@ def validate_limit_offset(limit: int | None = None, offset: int | None = None) -
         raise ValidationError(f"Offset must be non-negative: {final_offset}")
 
     return final_limit, final_offset
+
+
+_BACKUP_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$")
+
+
+def validate_backup_filename(backup_filename: str) -> str:
+    """Validate a controller backup filename before it is used in a path.
+
+    The filename is interpolated into a controller request path
+    (``/proxy/network/dl/autobackup/{filename}`` for an autobackup and
+    ``/proxy/network/dl/backup/{filename}`` for a manual one). Without
+    validation, path separators and ``..`` segments let a caller retarget
+    the authenticated GET at any controller route, and the bytes returned
+    can then be written to disk. Allow only a single, plain path component.
+
+    Args:
+        backup_filename: Backup filename supplied by the caller
+
+    Returns:
+        The validated filename, unchanged
+
+    Raises:
+        ValidationError: If the filename is empty, contains a path separator
+            or ``..`` segment, or has characters outside ``[A-Za-z0-9._-]``
+    """
+    if not backup_filename or not isinstance(backup_filename, str):
+        raise ValidationError("Backup filename cannot be empty")
+
+    if "/" in backup_filename or "\\" in backup_filename or backup_filename in (".", ".."):
+        raise ValidationError(f"Invalid backup filename: {backup_filename!r}")
+
+    if not _BACKUP_FILENAME_RE.match(backup_filename):
+        raise ValidationError(
+            f"Invalid backup filename: {backup_filename!r} "
+            "(allowed: letters, digits, '.', '_', '-'; no path separators)"
+        )
+
+    return backup_filename

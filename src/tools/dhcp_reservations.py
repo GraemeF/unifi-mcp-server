@@ -15,7 +15,15 @@ from typing import Any
 
 from ..api.client import UniFiClient
 from ..config import APIType, Settings
-from ..utils import APIError, ResourceNotFoundError, get_logger, log_audit, sanitize_log_message
+from ..utils import (
+    APIError,
+    ResourceNotFoundError,
+    get_logger,
+    log_audit,
+    sanitize_log_message,
+    validate_site_id,
+)
+from ..utils.tool_kind import read_tool, write_tool
 from ..utils.validators import coerce_bool
 
 logger = get_logger(__name__)
@@ -46,6 +54,7 @@ def _unwrap(response: Any) -> list[dict[str, Any]]:
     return []
 
 
+@read_tool
 async def list_dhcp_reservations(
     site_id: str,
     settings: Settings,
@@ -61,6 +70,7 @@ async def list_dhcp_reservations(
     Returns:
         List of reservation dicts with mac, fixed_ip, name, network_id.
     """
+    site_id = validate_site_id(site_id)
     _ensure_local_api(settings)
 
     async with UniFiClient(settings) as client:
@@ -98,6 +108,7 @@ async def list_dhcp_reservations(
         return reservations
 
 
+@read_tool
 async def get_dhcp_reservation(
     mac: str,
     site_id: str,
@@ -108,6 +119,7 @@ async def get_dhcp_reservation(
     Returns the reservation dict if the MAC has a fixed IP, otherwise raises
     ResourceNotFoundError.
     """
+    site_id = validate_site_id(site_id)
     _ensure_local_api(settings)
 
     async with UniFiClient(settings) as client:
@@ -135,6 +147,7 @@ async def get_dhcp_reservation(
         raise ResourceNotFoundError("dhcp_reservation", mac)
 
 
+@write_tool
 async def create_dhcp_reservation(
     mac: str,
     fixed_ip: str,
@@ -150,8 +163,9 @@ async def create_dhcp_reservation(
     """Create a DHCP reservation (fixed IP) for a client MAC.
 
     If the MAC already exists in the controller's known-clients table, the
-    controller merges the reservation into the existing entry. If it's a
-    new MAC, a new user entry is created.
+    reservation is merged onto that entry with a PUT; posting it instead
+    fails with ``api.err.MacUsed``. If it's a new MAC, a new user entry is
+    created.
 
     Args:
         mac: Client MAC address (e.g. ``"aa:bb:cc:dd:ee:ff"``)
@@ -170,6 +184,7 @@ async def create_dhcp_reservation(
     Returns:
         Created / merged reservation dict.
     """
+    site_id = validate_site_id(site_id)
     _ensure_local_api(settings)
 
     confirm_bool = coerce_bool(confirm)
@@ -205,10 +220,29 @@ async def create_dhcp_reservation(
         if not client.is_authenticated:
             await client.authenticate()
 
-        response = await client.post(_endpoint(site_id), json_data=payload)
+        # A POST for a MAC the controller already knows fails with
+        # api.err.MacUsed rather than merging, so look the MAC up first and
+        # PUT onto the existing user entry when one exists.
+        existing = None
+        lookup = await client.get(_endpoint(site_id))
+        for user in _unwrap(lookup):
+            if (user.get("mac") or "").lower() == mac.lower():
+                existing = user
+                break
+
+        if existing is not None:
+            existing_id = existing.get("_id")
+            if not existing_id:
+                raise APIError(f"Existing user record for {mac} carries no _id; cannot merge")
+            merge = {k: v for k, v in payload.items() if k != "mac"}
+            response = await client.put(_endpoint(site_id, existing_id), json_data=merge)
+            method = "PUT"
+        else:
+            response = await client.post(_endpoint(site_id), json_data=payload)
+            method = "POST"
         items = _unwrap(response)
         if not items:
-            raise APIError(f"DHCP reservation POST returned no data for {mac}")
+            raise APIError(f"DHCP reservation {method} returned no data for {mac}")
         data = items[0]
 
         log_audit(
@@ -224,10 +258,13 @@ async def create_dhcp_reservation(
             "name": data.get("name"),
             "fixed_ip": data.get("fixed_ip"),
             "network_id": data.get("network_id"),
-            "use_fixedip": data.get("use_fixedip", True),
+            # create always requests use_fixedip=True, so an absent key in the
+            # controller response means "active", not "disabled".
+            "use_fixedip": coerce_bool(data.get("use_fixedip", True)),
         }
 
 
+@write_tool
 async def update_dhcp_reservation(
     mac: str,
     site_id: str,
@@ -257,6 +294,7 @@ async def update_dhcp_reservation(
         confirm: REQUIRED True
         dry_run: Preview without applying
     """
+    site_id = validate_site_id(site_id)
     _ensure_local_api(settings)
 
     confirm_bool = coerce_bool(confirm)
@@ -288,9 +326,11 @@ async def update_dhcp_reservation(
 
         overrides: dict[str, Any] = {}
         if fixed_ip is not None:
-            # A reservation is use_fixedip=true AND fixed_ip; writing the
-            # address alone leaves the controller issuing a dynamic lease.
             overrides["fixed_ip"] = fixed_ip
+            # A fixed_ip is inert unless use_fixedip is also set: the controller
+            # stores the address but does not activate the reservation, so it
+            # never appears in list_dhcp_reservations (which filters on this
+            # flag). Setting the IP always implies enabling the reservation.
             overrides["use_fixedip"] = True
         if name is not None:
             overrides["name"] = name
@@ -329,10 +369,19 @@ async def update_dhcp_reservation(
             "name": data[0].get("name"),
             "fixed_ip": data[0].get("fixed_ip"),
             "network_id": data[0].get("network_id"),
-            "use_fixedip": data[0].get("use_fixedip", False),
+            # Prefer the controller's echoed value; if absent, fall back to what
+            # this call requested, then the reservation's prior state — so a
+            # metadata-only update never misreports an active reservation.
+            "use_fixedip": coerce_bool(
+                data[0].get(
+                    "use_fixedip",
+                    overrides.get("use_fixedip", user_entry.get("use_fixedip", False)),
+                )
+            ),
         }
 
 
+@write_tool
 async def remove_dhcp_reservation(
     mac: str,
     site_id: str,
@@ -357,6 +406,7 @@ async def remove_dhcp_reservation(
         confirm: REQUIRED True
         dry_run: Preview without applying
     """
+    site_id = validate_site_id(site_id)
     _ensure_local_api(settings)
 
     confirm_bool = coerce_bool(confirm)
