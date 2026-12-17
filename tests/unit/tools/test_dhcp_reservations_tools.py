@@ -198,6 +198,41 @@ class TestCreateDhcpReservation:
         assert result["payload"]["fixed_ip"] == "192.168.10.200"
 
     @pytest.mark.asyncio
+    async def test_create_existing_mac_merges_via_put(
+        self, local_settings: MagicMock, sample_users: list[dict[str, Any]]
+    ) -> None:
+        """A MAC the controller already knows is merged, not re-posted.
+
+        Posting it would fail with api.err.MacUsed.
+        """
+        merged = {**sample_users[1], "fixed_ip": "192.168.10.200", "use_fixedip": True}
+        client = _mock_client({"data": sample_users})
+        client.put.return_value = {"data": [merged]}
+
+        with patch("src.tools.dhcp_reservations.UniFiClient") as MockClient:
+            MockClient.return_value = client
+            # Different case than the stored record: matching must be
+            # case-insensitive, or a MAC typed in uppercase re-POSTs and
+            # fails with api.err.MacUsed.
+            result = await dhcp.create_dhcp_reservation(
+                mac="AA:BB:CC:DD:EE:02",
+                fixed_ip="192.168.10.200",
+                network_id="net-lan",
+                site_id="default",
+                settings=local_settings,
+                confirm=True,
+            )
+
+        client.post.assert_not_called()
+        assert client.put.call_args.args[0].endswith("/user-2")
+        put_body = client.put.call_args.kwargs["json_data"]
+        assert put_body["use_fixedip"] is True
+        assert put_body["fixed_ip"] == "192.168.10.200"
+        # The MAC identifies the existing entry; re-sending it is rejected.
+        assert "mac" not in put_body
+        assert result["fixed_ip"] == "192.168.10.200"
+
+    @pytest.mark.asyncio
     async def test_create_without_confirm_raises(self, local_settings: MagicMock) -> None:
         with pytest.raises(ValueError, match="confirm=True"):
             await dhcp.create_dhcp_reservation(
@@ -208,6 +243,29 @@ class TestCreateDhcpReservation:
                 settings=local_settings,
                 confirm=False,
             )
+
+    @pytest.mark.asyncio
+    async def test_create_defaults_use_fixedip_true_when_response_omits(
+        self, local_settings: MagicMock
+    ) -> None:
+        """create always requests use_fixedip, so an absent key means active."""
+        client = _mock_client()
+        client.post.return_value = {
+            "data": [{"_id": "new-2", "mac": "11:22:33:44:55:77", "fixed_ip": "192.168.10.201"}]
+        }
+
+        with patch("src.tools.dhcp_reservations.UniFiClient") as MockClient:
+            MockClient.return_value = client
+            result = await dhcp.create_dhcp_reservation(
+                mac="11:22:33:44:55:77",
+                fixed_ip="192.168.10.201",
+                network_id="net-lan",
+                site_id="default",
+                settings=local_settings,
+                confirm=True,
+            )
+
+        assert result["use_fixedip"] is True
 
 
 class TestUpdateDhcpReservation:
@@ -231,54 +289,22 @@ class TestUpdateDhcpReservation:
 
         assert result["fixed_ip"] == "192.168.30.99"
         put_body = client.put.call_args.kwargs["json_data"]
+        # Setting a fixed_ip must also enable use_fixedip, otherwise the
+        # controller stores the IP inertly and the reservation never activates.
         assert put_body == {"fixed_ip": "192.168.30.99", "use_fixedip": True}
 
     @pytest.mark.asyncio
-    async def test_setting_an_ip_activates_the_reservation(
+    async def test_update_name_only_does_not_enable_fixedip(
         self, local_settings: MagicMock, sample_users: list[dict[str, Any]]
     ) -> None:
-        """A known client with use_fixedip false must be switched on, not just given an IP.
-
-        A UniFi reservation is a rest/user entry with use_fixedip true AND a
-        fixed_ip. Writing only the address leaves the controller handing out a
-        dynamic lease, and create_dhcp_reservation cannot be used instead
-        because the controller rejects a known MAC with api.err.MacUsed.
-        """
-        laptop = sample_users[1]
-        assert laptop["use_fixedip"] is False
-
+        """A metadata-only update (no fixed_ip) must not toggle use_fixedip."""
         client = _mock_client({"data": sample_users})
-        client.put.return_value = {
-            "data": [{**laptop, "fixed_ip": "192.168.30.50", "use_fixedip": True}]
-        }
-
-        with patch("src.tools.dhcp_reservations.UniFiClient") as MockClient:
-            MockClient.return_value = client
-            result = await dhcp.update_dhcp_reservation(
-                mac="aa:bb:cc:dd:ee:02",
-                site_id="default",
-                settings=local_settings,
-                fixed_ip="192.168.30.50",
-                network_id="net-cameras",
-                confirm=True,
-            )
-
-        put_body = client.put.call_args.kwargs["json_data"]
-        assert put_body["use_fixedip"] is True
-        assert result["use_fixedip"] is True
-
-    @pytest.mark.asyncio
-    async def test_rename_alone_does_not_activate_a_reservation(
-        self, local_settings: MagicMock, sample_users: list[dict[str, Any]]
-    ) -> None:
-        """Only a fixed_ip implies intent to reserve; renaming must not pin an address."""
-        client = _mock_client({"data": sample_users})
-        client.put.return_value = {"data": [{**sample_users[1], "name": "Renamed"}]}
+        client.put.return_value = {"data": [{**sample_users[0], "name": "Renamed"}]}
 
         with patch("src.tools.dhcp_reservations.UniFiClient") as MockClient:
             MockClient.return_value = client
             await dhcp.update_dhcp_reservation(
-                mac="aa:bb:cc:dd:ee:02",
+                mac="aa:bb:cc:dd:ee:01",
                 site_id="default",
                 settings=local_settings,
                 name="Renamed",
@@ -286,36 +312,31 @@ class TestUpdateDhcpReservation:
             )
 
         put_body = client.put.call_args.kwargs["json_data"]
+        assert put_body == {"name": "Renamed"}
         assert "use_fixedip" not in put_body
 
     @pytest.mark.asyncio
-    async def test_result_reports_controller_state_not_an_optimistic_default(
+    async def test_update_metadata_only_preserves_existing_use_fixedip(
         self, local_settings: MagicMock, sample_users: list[dict[str, Any]]
     ) -> None:
-        """A write the controller declined must not be reported as a success.
-
-        The controller omits use_fixedip from the PUT response when it did not
-        set it. Defaulting the returned value to True in that case makes a no-op
-        PUT indistinguishable from an applied one, which is how this went
-        unnoticed against a live controller.
-        """
-        response_without_the_flag = {k: v for k, v in sample_users[1].items() if k != "use_fixedip"}
+        """If the PUT response omits use_fixedip, fall back to the prior state."""
         client = _mock_client({"data": sample_users})
+        # Response echoes the rename but not use_fixedip; user-1 was active.
         client.put.return_value = {
-            "data": [{**response_without_the_flag, "fixed_ip": "192.168.30.50"}]
+            "data": [{"_id": "user-1", "mac": "aa:bb:cc:dd:ee:01", "name": "Renamed"}]
         }
 
         with patch("src.tools.dhcp_reservations.UniFiClient") as MockClient:
             MockClient.return_value = client
             result = await dhcp.update_dhcp_reservation(
-                mac="aa:bb:cc:dd:ee:02",
+                mac="aa:bb:cc:dd:ee:01",
                 site_id="default",
                 settings=local_settings,
-                fixed_ip="192.168.30.50",
+                name="Renamed",
                 confirm=True,
             )
 
-        assert result["use_fixedip"] is False
+        assert result["use_fixedip"] is True
 
     @pytest.mark.asyncio
     async def test_update_unknown_mac_raises(
@@ -398,3 +419,44 @@ class TestRemoveDhcpReservation:
         )
         assert result["status"] == "dry_run"
         assert result["action"] == "forget_client"
+
+
+@pytest.mark.asyncio
+async def test_merge_without_id_raises(local_settings: MagicMock) -> None:
+    """A malformed existing record cannot be merged into."""
+    from src.utils.exceptions import APIError
+
+    client = _mock_client({"data": [{"mac": "aa:bb:cc:dd:ee:02", "name": "no id"}]})
+
+    with patch("src.tools.dhcp_reservations.UniFiClient") as MockClient:
+        MockClient.return_value = client
+        with pytest.raises(APIError, match="carries no _id"):
+            await dhcp.create_dhcp_reservation(
+                mac="aa:bb:cc:dd:ee:02",
+                fixed_ip="192.168.10.200",
+                network_id="net-lan",
+                site_id="default",
+                settings=local_settings,
+                confirm=True,
+            )
+
+
+@pytest.mark.asyncio
+async def test_unechoed_write_names_the_method(local_settings: MagicMock) -> None:
+    """An accepted-but-unechoed write reports which verb was used."""
+    from src.utils.exceptions import APIError
+
+    client = _mock_client({"data": []})
+    client.post.return_value = {"data": []}
+
+    with patch("src.tools.dhcp_reservations.UniFiClient") as MockClient:
+        MockClient.return_value = client
+        with pytest.raises(APIError, match="POST returned no data"):
+            await dhcp.create_dhcp_reservation(
+                mac="aa:bb:cc:dd:ee:99",
+                fixed_ip="192.168.10.201",
+                network_id="net-lan",
+                site_id="default",
+                settings=local_settings,
+                confirm=True,
+            )

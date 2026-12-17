@@ -1,20 +1,23 @@
 """Network configuration MCP tools."""
 
-from typing import Any
+from typing import Any, cast
 
 from ..api import UniFiClient
 from ..config import Settings
 from ..utils import (
     ResourceNotFoundError,
     ValidationError,
+    coerce_bool,
     get_logger,
     log_audit,
     sanitize_log_message,
     validate_confirmation,
     validate_site_id,
 )
+from ..utils.tool_kind import write_tool
 
 
+@write_tool
 async def create_network(
     site_id: str,
     name: str,
@@ -47,6 +50,8 @@ async def create_network(
         dhcp_stop: DHCP range stop IP
         dhcp_dns_1: Primary DNS server
         dhcp_dns_2: Secondary DNS server
+        dhcp_dns_3: Tertiary DNS server
+        dhcp_dns_4: Quaternary DNS server
         domain_name: Domain name for DHCP
         confirm: Confirmation flag (must be True to execute)
         dry_run: If True, validate but don't create the network
@@ -60,6 +65,7 @@ async def create_network(
     """
     site_id = validate_site_id(site_id)
     validate_confirmation(confirm, "network configuration operation", dry_run)
+    dry_run = coerce_bool(dry_run)
     logger = get_logger(__name__, settings.log_level)
 
     # Validate VLAN ID
@@ -147,7 +153,7 @@ async def create_network(
                 site_id=site_id,
             )
 
-            return created_network
+            return cast(dict[str, Any], created_network)
 
     except Exception as e:
         logger.error(sanitize_log_message(f"Failed to create network '{name}': {e}"))
@@ -160,6 +166,7 @@ async def create_network(
         raise
 
 
+@write_tool
 async def update_network(
     site_id: str,
     network_id: str,
@@ -195,6 +202,8 @@ async def update_network(
         dhcp_stop: New DHCP range stop IP
         dhcp_dns_1: New primary DNS server
         dhcp_dns_2: New secondary DNS server
+        dhcp_dns_3: New tertiary DNS server
+        dhcp_dns_4: New quaternary DNS server
         domain_name: New domain name
         confirm: Confirmation flag (must be True to execute)
         dry_run: If True, validate but don't update the network
@@ -208,6 +217,7 @@ async def update_network(
     """
     site_id = validate_site_id(site_id)
     validate_confirmation(confirm, "network configuration operation", dry_run)
+    dry_run = coerce_bool(dry_run)
     logger = get_logger(__name__, settings.log_level)
 
     # Validate VLAN ID if provided
@@ -225,6 +235,13 @@ async def update_network(
         "vlan_id": vlan_id,
         "subnet": subnet,
         "dhcp_enabled": dhcp_enabled,
+        "dhcp_start": dhcp_start,
+        "dhcp_stop": dhcp_stop,
+        "dhcp_dns_1": dhcp_dns_1,
+        "dhcp_dns_2": dhcp_dns_2,
+        "dhcp_dns_3": dhcp_dns_3,
+        "dhcp_dns_4": dhcp_dns_4,
+        "domain_name": domain_name,
     }
 
     if dry_run:
@@ -305,7 +322,7 @@ async def update_network(
                 site_id=site_id,
             )
 
-            return updated_network
+            return cast(dict[str, Any], updated_network)
 
     except Exception as e:
         logger.error(sanitize_log_message(f"Failed to update network '{network_id}': {e}"))
@@ -318,6 +335,7 @@ async def update_network(
         raise
 
 
+@write_tool
 async def delete_network(
     site_id: str,
     network_id: str,
@@ -343,6 +361,7 @@ async def delete_network(
     """
     site_id = validate_site_id(site_id)
     validate_confirmation(confirm, "network configuration operation", dry_run)
+    dry_run = coerce_bool(dry_run)
     logger = get_logger(__name__, settings.log_level)
 
     parameters = {"site_id": site_id, "network_id": network_id}

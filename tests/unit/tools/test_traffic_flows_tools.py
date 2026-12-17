@@ -18,7 +18,7 @@ import pytest
 
 from src.config import Settings
 from src.tools import traffic_flows as tf
-from src.utils.exceptions import ResourceNotFoundError, ValidationError
+from src.utils.exceptions import APIError, ResourceNotFoundError, ValidationError
 
 
 @pytest.fixture
@@ -190,15 +190,34 @@ def sample_raw_flows() -> list[dict[str, Any]]:
     ]
 
 
-def _mock_client(raw_flows: list[dict[str, Any]]) -> AsyncMock:
-    """Build an AsyncMock UniFiClient returning the given raw flows."""
+def _mock_client(raw_flows: list[dict[str, Any]] | dict[str, Any]) -> AsyncMock:
+    """Build an AsyncMock UniFiClient returning the given raw flows.
+
+    ``_site_uuid_to_name`` must be a real dict. On a bare ``AsyncMock`` the
+    attribute is auto-created as a child ``AsyncMock``, so the
+    ``client._site_uuid_to_name.get(site_id, site_id)`` in
+    ``traffic_flows._fetch_raw_flows`` would return a **coroutine that is never
+    awaited**: it would be interpolated into the endpoint as a
+    ``<coroutine ...>`` repr, and the orphaned coroutine would later raise
+    ``RuntimeWarning: coroutine ... was never awaited`` at garbage-collection
+    time, failing whatever unrelated test happened to be running (issue #260).
+    """
     client = AsyncMock()
     client.is_authenticated = True
+    client._site_uuid_to_name = {}
     client.authenticate = AsyncMock()
     client.post = AsyncMock(return_value=raw_flows)
+    # The v2 endpoint has a per-flow GET. By default it 404s, so the tool
+    # falls back to scanning the list - the pre-existing behaviour.
+    client.get = AsyncMock(side_effect=_not_found)
     client.__aenter__ = AsyncMock(return_value=client)
     client.__aexit__ = AsyncMock(return_value=False)
     return client
+
+
+async def _not_found(endpoint: str, **_: Any) -> Any:
+    """Stand in for the console's 404 on an unknown flow id."""
+    raise ResourceNotFoundError("traffic_flow", endpoint)
 
 
 # --------------------------------------------------------------------------- #
@@ -219,7 +238,7 @@ class TestLocalApiGate:
 
     @pytest.mark.asyncio
     async def test_stream_traffic_flows_raises(self, mock_settings: MagicMock) -> None:
-        with pytest.raises(NotImplementedError, match="50 flows with no pagination"):
+        with pytest.raises(NotImplementedError, match="no persistent connection"):
             await tf.stream_traffic_flows("default", mock_settings)
 
     @pytest.mark.asyncio
@@ -258,8 +277,44 @@ class TestGetTrafficFlows:
 
         client.post.assert_called_once()
         endpoint = client.post.call_args.args[0]
-        assert endpoint.endswith("/traffic-flows")
+        # Asserted in full, not just the suffix: an endswith() check passes even
+        # when the site segment is a stray `<coroutine ...>` repr, which is how
+        # the un-awaited-coroutine leak of issue #260 stayed hidden here.
+        assert endpoint == "/proxy/network/v2/api/site/default/traffic-flows"
         assert client.post.call_args.kwargs["json_data"] == {}
+
+    @pytest.mark.asyncio
+    async def test_site_uuid_is_normalized_to_its_short_name(
+        self, mock_settings: MagicMock, sample_raw_flows: list[dict[str, Any]]
+    ) -> None:
+        """A site UUID is mapped through the client's lookup before the call.
+
+        ``_fetch_raw_flows`` resolves the site through
+        ``client._site_uuid_to_name``; this pins that the resolved name reaches
+        the endpoint, which the mock previously made unobservable.
+        """
+        site_uuid = "88f7af54-98f8-306a-a1c7-c9349722b1f6"
+        client = _mock_client(sample_raw_flows)
+        client._site_uuid_to_name = {site_uuid: "hq"}
+
+        with patch("src.tools.traffic_flows.UniFiClient") as MockClient:
+            MockClient.return_value = client
+            await tf.get_traffic_flows(site_uuid, mock_settings)
+
+        assert client.post.call_args.args[0] == "/proxy/network/v2/api/site/hq/traffic-flows"
+
+    @pytest.mark.asyncio
+    async def test_an_unmapped_site_is_passed_through_unchanged(
+        self, mock_settings: MagicMock, sample_raw_flows: list[dict[str, Any]]
+    ) -> None:
+        client = _mock_client(sample_raw_flows)
+        client._site_uuid_to_name = {"other-uuid": "elsewhere"}
+
+        with patch("src.tools.traffic_flows.UniFiClient") as MockClient:
+            MockClient.return_value = client
+            await tf.get_traffic_flows("default", mock_settings)
+
+        assert client.post.call_args.args[0] == "/proxy/network/v2/api/site/default/traffic-flows"
 
     @pytest.mark.asyncio
     async def test_filter_by_source_mac(
@@ -412,14 +467,9 @@ class TestGetTrafficFlows:
         self, mock_settings: MagicMock, sample_raw_flows: list[dict[str, Any]]
     ) -> None:
         wrapped = {"data": sample_raw_flows}
-        client = AsyncMock()
-        client.is_authenticated = True
-        client.post = AsyncMock(return_value=wrapped)
-        client.__aenter__ = AsyncMock(return_value=client)
-        client.__aexit__ = AsyncMock(return_value=False)
 
         with patch("src.tools.traffic_flows.UniFiClient") as MockClient:
-            MockClient.return_value = client
+            MockClient.return_value = _mock_client(wrapped)
             result = await tf.get_traffic_flows("default", mock_settings)
         assert len(result) == 3
 
@@ -429,6 +479,182 @@ class TestGetTrafficFlows:
             MockClient.return_value = _mock_client([])
             result = await tf.get_traffic_flows("default", mock_settings)
         assert result == []
+
+
+# --------------------------------------------------------------------------- #
+# Windowed (paged) fetch                                                      #
+# --------------------------------------------------------------------------- #
+
+
+def _page(flows: list[dict[str, Any]], page_number: int, has_next: bool) -> dict[str, Any]:
+    """A v2 ``traffic-flows`` page as the controller returns it with paging params."""
+    return {
+        "data": flows,
+        "has_next": has_next,
+        "or_more": has_next,
+        "page_number": page_number,
+        "total_element_count": len(flows),
+        "total_page_count": page_number + (2 if has_next else 1),
+    }
+
+
+def _flows(sample: list[dict[str, Any]], count: int, offset: int = 0) -> list[dict[str, Any]]:
+    """``count`` copies of the sample flows with distinct ids."""
+    return [{**sample[i % len(sample)], "id": f"flow-{offset + i}"} for i in range(count)]
+
+
+class TestWindowedFetch:
+    @pytest.mark.asyncio
+    async def test_hours_sends_time_window_and_paging_params(
+        self, mock_settings: MagicMock, sample_raw_flows: list[dict[str, Any]]
+    ) -> None:
+        client = _mock_client(_page(sample_raw_flows, 0, has_next=False))
+        with patch("src.tools.traffic_flows.UniFiClient") as MockClient:
+            MockClient.return_value = client
+            result = await tf.get_traffic_flows("default", mock_settings, hours=24)
+
+        assert len(result) == 3
+        client.post.assert_called_once()
+        body = client.post.call_args.kwargs["json_data"]
+        assert body["timestampTo"] - body["timestampFrom"] == 24 * 3_600_000
+        assert body["pageNumber"] == 0
+        assert body["pageSize"] == 500
+
+    @pytest.mark.asyncio
+    async def test_pages_on_the_normalized_client_response(
+        self, mock_settings: MagicMock, sample_raw_flows: list[dict[str, Any]]
+    ) -> None:
+        """``UniFiClient`` returns only ``{"data": [...]}`` and drops ``has_next``.
+
+        A full page must therefore lead to the next request, and the first
+        short page must end the loop.
+        """
+        client = _mock_client([])
+        client.post = AsyncMock(
+            side_effect=[
+                {"data": _flows(sample_raw_flows, 500)},
+                {"data": _flows(sample_raw_flows, 3, offset=500)},
+            ]
+        )
+        with patch("src.tools.traffic_flows.UniFiClient") as MockClient:
+            MockClient.return_value = client
+            result = await tf.get_traffic_flows("default", mock_settings, hours=1)
+
+        assert [flow["id"] for flow in result] == [f"flow-{i}" for i in range(503)]
+        bodies = [call.kwargs["json_data"] for call in client.post.call_args_list]
+        assert [body["pageNumber"] for body in bodies] == [0, 1]
+        assert {body["pageSize"] for body in bodies} == {500}
+
+    @pytest.mark.asyncio
+    async def test_explicit_has_next_false_stops_paging(
+        self, mock_settings: MagicMock, sample_raw_flows: list[dict[str, Any]]
+    ) -> None:
+        client = _mock_client(_page(_flows(sample_raw_flows, 10), 0, has_next=False))
+        with patch("src.tools.traffic_flows.UniFiClient") as MockClient:
+            MockClient.return_value = client
+            result = await tf.get_traffic_flows("default", mock_settings, max_flows=10)
+
+        client.post.assert_called_once()
+        assert len(result) == 10
+
+    @pytest.mark.asyncio
+    async def test_max_flows_stops_paging_and_caps_the_result(
+        self, mock_settings: MagicMock, sample_raw_flows: list[dict[str, Any]]
+    ) -> None:
+        client = _mock_client([])
+        client.post = AsyncMock(return_value={"data": _flows(sample_raw_flows, 500)})
+        with patch("src.tools.traffic_flows.UniFiClient") as MockClient:
+            MockClient.return_value = client
+            result = await tf.get_traffic_flows("default", mock_settings, max_flows=600)
+
+        # 500 per page: the second page passes the cap of 600, so no third request
+        assert client.post.call_count == 2
+        assert client.post.call_args.kwargs["json_data"]["pageSize"] == 500
+        assert "timestampFrom" not in client.post.call_args.kwargs["json_data"]
+        assert len(result) == 600
+
+    @pytest.mark.asyncio
+    async def test_windowed_mode_sends_server_side_prefilters(
+        self, mock_settings: MagicMock, sample_raw_flows: list[dict[str, Any]]
+    ) -> None:
+        client = _mock_client(_page(sample_raw_flows, 0, has_next=False))
+        with patch("src.tools.traffic_flows.UniFiClient") as MockClient:
+            MockClient.return_value = client
+            result = await tf.get_traffic_flows(
+                "default",
+                mock_settings,
+                source_mac="aa:bb:cc:dd:ee:02",
+                direction="outgoing",
+                hours=24,
+            )
+
+        body = client.post.call_args.kwargs["json_data"]
+        assert body["search_text"] == "aa:bb:cc:dd:ee:02"
+        assert body["direction"] == ["outgoing"]
+        # the client-side filter still applies: search_text also matches flows *to* the MAC
+        assert [flow["source"]["mac"] for flow in result] == ["aa:bb:cc:dd:ee:02"]
+
+    @pytest.mark.asyncio
+    async def test_default_mode_sends_no_prefilters(
+        self, mock_settings: MagicMock, sample_raw_flows: list[dict[str, Any]]
+    ) -> None:
+        client = _mock_client(sample_raw_flows)
+        with patch("src.tools.traffic_flows.UniFiClient") as MockClient:
+            MockClient.return_value = client
+            await tf.get_traffic_flows(
+                "default", mock_settings, source_mac="aa:bb:cc:dd:ee:02", direction="outgoing"
+            )
+
+        assert client.post.call_args.kwargs["json_data"] == {}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("kwargs", "message"),
+        [
+            ({"hours": 0}, "hours must be at least 1"),
+            ({"max_flows": 0}, "max_flows must be between 1 and 50000"),
+            ({"max_flows": 50_001}, "max_flows must be between 1 and 50000"),
+        ],
+    )
+    async def test_rejects_invalid_window(
+        self, mock_settings: MagicMock, kwargs: dict[str, int], message: str
+    ) -> None:
+        with patch("src.tools.traffic_flows.UniFiClient") as MockClient:
+            MockClient.return_value = _mock_client([])
+            with pytest.raises(ValidationError, match=message):
+                await tf.get_traffic_flows("default", mock_settings, **kwargs)
+
+    @pytest.mark.asyncio
+    async def test_filter_traffic_flows_passes_the_window(
+        self, mock_settings: MagicMock, sample_raw_flows: list[dict[str, Any]]
+    ) -> None:
+        client = _mock_client(_page(sample_raw_flows, 0, has_next=False))
+        with patch("src.tools.traffic_flows.UniFiClient") as MockClient:
+            MockClient.return_value = client
+            result = await tf.filter_traffic_flows(
+                "default", mock_settings, "protocol=TCP", hours=6, max_flows=100
+            )
+
+        body = client.post.call_args.kwargs["json_data"]
+        assert body["timestampTo"] - body["timestampFrom"] == 6 * 3_600_000
+        assert body["pageSize"] == 100
+        assert {flow["protocol"] for flow in result} == {"TCP"}
+
+    @pytest.mark.asyncio
+    async def test_client_flow_aggregation_passes_the_window(
+        self, mock_settings: MagicMock, sample_raw_flows: list[dict[str, Any]]
+    ) -> None:
+        client = _mock_client(_page(sample_raw_flows, 0, has_next=False))
+        with patch("src.tools.traffic_flows.UniFiClient") as MockClient:
+            MockClient.return_value = client
+            result = await tf.get_client_flow_aggregation(
+                "default", "aa:bb:cc:dd:ee:02", mock_settings, hours=48
+            )
+
+        body = client.post.call_args.kwargs["json_data"]
+        assert body["timestampTo"] - body["timestampFrom"] == 48 * 3_600_000
+        assert body["search_text"] == "aa:bb:cc:dd:ee:02"
+        assert result["sample_size"] == 1
 
 
 # --------------------------------------------------------------------------- #
@@ -807,3 +1033,133 @@ class TestBlockFlowActions:
             )
         assert result["duration"] == "temporary"
         assert result["expires_at"] is not None
+
+
+class TestGetTrafficFlowDetailsById:
+    """The v2 endpoint HAS a per-flow GET (live-verified 2026-11-21)."""
+
+    @pytest.mark.asyncio
+    async def test_uses_the_per_flow_get(
+        self, mock_settings: MagicMock, sample_raw_flows: list[dict[str, Any]]
+    ) -> None:
+        flow = next(f for f in sample_raw_flows if f["id"] == "flow-2")
+        with patch("src.tools.traffic_flows.UniFiClient") as MockClient:
+            client = _mock_client(sample_raw_flows)
+            client.get = AsyncMock(return_value=flow)
+            MockClient.return_value = client
+            result = await tf.get_traffic_flow_details("default", "flow-2", mock_settings)
+
+        assert result["id"] == "flow-2"
+        assert result["source"]["client_name"] == "Rob's Laptop"
+        # the lookup went straight to the per-flow route
+        client.get.assert_awaited_once()
+        url = client.get.await_args[0][0]
+        assert url.endswith("/traffic-flows/flow-2")
+        # and did NOT need the list window
+        client.post.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_flow_outside_the_list_window_is_still_found(
+        self, mock_settings: MagicMock, sample_raw_flows: list[dict[str, Any]]
+    ) -> None:
+        """The old code could only find a flow in the 50-flow snapshot."""
+        aged = {**sample_raw_flows[0], "id": "aged-flow"}
+        with patch("src.tools.traffic_flows.UniFiClient") as MockClient:
+            client = _mock_client(sample_raw_flows)
+            client.get = AsyncMock(return_value=aged)
+            MockClient.return_value = client
+            result = await tf.get_traffic_flow_details("default", "aged-flow", mock_settings)
+        assert result["id"] == "aged-flow"
+
+    @pytest.mark.asyncio
+    async def test_falls_back_to_the_list_when_the_id_route_404s(
+        self, mock_settings: MagicMock, sample_raw_flows: list[dict[str, Any]]
+    ) -> None:
+        """A controller that has the flow in the window but not by id still works."""
+        with patch("src.tools.traffic_flows.UniFiClient") as MockClient:
+            client = _mock_client(sample_raw_flows)
+            MockClient.return_value = client
+            result = await tf.get_traffic_flow_details("default", "flow-2", mock_settings)
+        assert result["id"] == "flow-2"
+        client.get.assert_awaited_once()
+        client.post.assert_awaited()
+
+    @pytest.mark.asyncio
+    async def test_unknown_id_raises(
+        self, mock_settings: MagicMock, sample_raw_flows: list[dict[str, Any]]
+    ) -> None:
+        with patch("src.tools.traffic_flows.UniFiClient") as MockClient:
+            client = _mock_client(sample_raw_flows)
+            MockClient.return_value = client
+            with pytest.raises(ResourceNotFoundError):
+                await tf.get_traffic_flow_details("default", "missing-id", mock_settings)
+
+
+class TestGetTrafficFlowDetailsEnveloped:
+    """The controller may envelope the flow in {"data": {...}}."""
+
+    @pytest.mark.asyncio
+    async def test_unwraps_a_data_envelope(
+        self, mock_settings: MagicMock, sample_raw_flows: list[dict[str, Any]]
+    ) -> None:
+        flow = next(f for f in sample_raw_flows if f["id"] == "flow-2")
+        with patch("src.tools.traffic_flows.UniFiClient") as MockClient:
+            client = _mock_client(sample_raw_flows)
+            client.get = AsyncMock(return_value={"data": flow})
+            MockClient.return_value = client
+            result = await tf.get_traffic_flow_details("default", "flow-2", mock_settings)
+        assert result["id"] == "flow-2"
+
+    @pytest.mark.asyncio
+    async def test_a_non_dict_answer_is_treated_as_absent(
+        self, mock_settings: MagicMock, sample_raw_flows: list[dict[str, Any]]
+    ) -> None:
+        """A scalar answer is not a flow, so the list scan still runs."""
+        with patch("src.tools.traffic_flows.UniFiClient") as MockClient:
+            client = _mock_client(sample_raw_flows)
+            client.get = AsyncMock(return_value="NOT_FOUND")
+            MockClient.return_value = client
+            result = await tf.get_traffic_flow_details("default", "flow-2", mock_settings)
+        assert result["id"] == "flow-2"
+
+
+class TestGetTrafficFlowDetailsSafety:
+    """The flow id must not be able to redirect the request."""
+
+    @pytest.mark.asyncio
+    async def test_a_traversing_flow_id_is_refused(
+        self, mock_settings: MagicMock, sample_raw_flows: list[dict[str, Any]]
+    ) -> None:
+        with patch("src.tools.traffic_flows.UniFiClient") as MockClient:
+            client = _mock_client(sample_raw_flows)
+            MockClient.return_value = client
+            with pytest.raises(ValidationError):
+                await tf.get_traffic_flow_details(
+                    "default", "../../other-site/known-flow", mock_settings
+                )
+        client.get.assert_not_awaited()
+        client.post.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_query_flow_id_is_refused(
+        self, mock_settings: MagicMock, sample_raw_flows: list[dict[str, Any]]
+    ) -> None:
+        with patch("src.tools.traffic_flows.UniFiClient") as MockClient:
+            client = _mock_client(sample_raw_flows)
+            MockClient.return_value = client
+            with pytest.raises(ValidationError):
+                await tf.get_traffic_flow_details("default", "flow-1?x=1", mock_settings)
+        client.get.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_server_error_propagates_instead_of_looking_absent(
+        self, mock_settings: MagicMock, sample_raw_flows: list[dict[str, Any]]
+    ) -> None:
+        """A 500 is not "no such flow" - it must not fall back to the scan."""
+        with patch("src.tools.traffic_flows.UniFiClient") as MockClient:
+            client = _mock_client(sample_raw_flows)
+            client.get = AsyncMock(side_effect=APIError("boom"))
+            MockClient.return_value = client
+            with pytest.raises(APIError):
+                await tf.get_traffic_flow_details("default", "flow-2", mock_settings)
+        client.post.assert_not_awaited()

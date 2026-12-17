@@ -15,6 +15,7 @@ class MatchingTarget(str, Enum):
     REGION = "REGION"
     CLIENT = "CLIENT"
     APP = "APP"
+    WEB = "WEB"
 
 
 class ConnectionStateType(str, Enum):
@@ -31,7 +32,13 @@ class IPVersion(str, Enum):
 
 class MatchTarget(BaseModel):
     zone_id: str = Field(..., description="Firewall zone ID")
-    matching_target: MatchingTarget = Field(..., description="Target matching type")
+    # Permissive on read: Ubiquiti adds matching-target values in new Network
+    # releases and strict enums here rejected otherwise-valid 200 responses
+    # (issue #183; same class of bug as #72). Known values: ANY, IP, NETWORK,
+    # REGION, CLIENT, APP, WEB. Unknown values are preserved verbatim.
+    matching_target: str = Field(
+        ..., description="Target matching type (e.g. ANY/IP/NETWORK/REGION/CLIENT/APP/WEB)"
+    )
     matching_target_type: str | None = Field(None, description="Target type qualifier")
     port_matching_type: str | None = Field(
         None,
@@ -72,14 +79,20 @@ class Schedule(BaseModel):
 class FirewallPolicy(BaseModel):
     id: str = Field(..., alias="_id", description="Unique policy identifier")
     name: str = Field(..., description="Policy name")
-    action: PolicyAction = Field(..., description="Policy action (ALLOW/BLOCK)")
+    # Permissive on read: strict enums rejected valid controller responses
+    # whenever Ubiquiti emits a value outside the modeled set (issue #183),
+    # and some predefined policies carry action=null. Values pass through
+    # verbatim; known values: ALLOW/BLOCK, BOTH/IPV4/IPV6, ALL/CUSTOM/RESPOND_ONLY.
+    action: str | None = Field(
+        None, description="Policy action (ALLOW/BLOCK; null on some predefined policies)"
+    )
     enabled: bool = Field(True, description="Whether policy is active")
     predefined: bool = Field(False, description="Whether this is a system rule")
     index: int = Field(10000, description="Priority order (lower = higher priority)")
     protocol: str = Field("all", description="Protocol (all/tcp/udp/tcp_udp/icmpv6)")
-    ip_version: IPVersion = Field(IPVersion.BOTH, description="IP version filter")
-    connection_state_type: ConnectionStateType = Field(
-        ConnectionStateType.ALL, description="Connection state matching type"
+    ip_version: str = Field("BOTH", description="IP version filter (BOTH/IPV4/IPV6)")
+    connection_state_type: str = Field(
+        "ALL", description="Connection state matching type (ALL/CUSTOM/RESPOND_ONLY)"
     )
     connection_states: list[str] | None = Field(
         None, description="Connection states when type is CUSTOM"
@@ -108,6 +121,12 @@ class FirewallPolicyCreate(BaseModel):
     ip_version: str = Field("BOTH", description="IP version filter")
     connection_state_type: str = Field("ALL", description="Connection state type")
     connection_states: list[str] | None = Field(None, description="Connection states")
+    icmp_typename: str | None = Field(
+        None, description="ICMP type name filter (e.g. 'ANY', 'echo')"
+    )
+    icmp_v6_typename: str | None = Field(None, description="ICMPv6 type name filter")
+    match_ip_sec: bool | None = Field(None, description="Match IPsec traffic only")
+    match_opposite_protocol: bool | None = Field(None, description="Invert protocol matching")
     source: dict = Field(..., description="Source matching criteria")
     destination: dict = Field(..., description="Destination matching criteria")
     description: str | None = Field(None, description="Policy description")
@@ -165,6 +184,10 @@ class FirewallPolicyUpdate(BaseModel):
     ip_version: str | None = Field(None, description="IP version filter")
     connection_state_type: str | None = Field(None, description="Connection state type")
     connection_states: list[str] | None = Field(None, description="Connection states")
+    icmp_typename: str | None = Field(None, description="ICMP type name filter")
+    icmp_v6_typename: str | None = Field(None, description="ICMPv6 type name filter")
+    match_ip_sec: bool | None = Field(None, description="Match IPsec traffic only")
+    match_opposite_protocol: bool | None = Field(None, description="Invert protocol matching")
     source: dict | None = Field(None, description="Source matching criteria")
     destination: dict | None = Field(None, description="Destination matching criteria")
     description: str | None = Field(None, description="Policy description")

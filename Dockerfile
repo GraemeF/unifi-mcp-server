@@ -1,7 +1,7 @@
 # Multi-stage build for UniFi MCP Server
 # Using Alpine Linux for minimal attack surface and reduced CVEs
 
-FROM python:3.13-alpine AS builder
+FROM python:3.15-alpine AS builder
 
 # Set environment variables
 ENV PYTHONUNBUFFERED=1 \
@@ -28,13 +28,15 @@ WORKDIR /build
 COPY pyproject.toml README.md ./
 COPY src ./src
 
-# Install dependencies and build package
+# Install dependencies and build package. Optional extras, e.g.
+# --build-arg EXTRAS=fleet for the Postgres controller registry.
+ARG EXTRAS=""
 RUN uv venv /opt/venv && \
     . /opt/venv/bin/activate && \
-    uv pip install --no-cache .
+    uv pip install --no-cache ".${EXTRAS:+[$EXTRAS]}"
 
 # Final stage - minimal runtime image
-FROM python:3.13-alpine
+FROM python:3.15-alpine
 
 # Set environment variables
 ENV PYTHONUNBUFFERED=1 \
@@ -48,6 +50,13 @@ RUN apk add --no-cache \
     ca-certificates && \
     # Remove apk cache
     rm -rf /var/cache/apk/*
+
+# The app runs from /opt/venv, so the base image's pip is never used at
+# runtime; it also vendors old copies of urllib3, msgpack and setuptools'
+# pkg_resources that image scanners flag (and the release workflow blocks
+# on). Remove it, and the ensurepip wheel that bundles the same copies.
+RUN python -m pip uninstall -y pip && \
+    rm -rf /usr/local/lib/python3*/ensurepip
 
 # Create non-root user
 RUN addgroup -S mcp && \

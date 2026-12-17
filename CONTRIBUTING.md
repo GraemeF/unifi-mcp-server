@@ -28,7 +28,7 @@ This project adheres to a code of conduct that promotes a welcoming and inclusiv
 
 ### Prerequisites
 
-- Python 3.10 or higher
+- Python 3.11 or higher
 - `uv` for Python package and virtual environment management
 - Git for version control
 - Docker (optional, for containerized deployment)
@@ -47,7 +47,7 @@ cd unifi-mcp-server
 3. Add the upstream repository as a remote:
 
 ```bash
-git remote add upstream https://github.com/elvis/unifi-mcp-server.git
+git remote add upstream https://github.com/enuno/unifi-mcp-server.git
 ```
 
 ## Development Setup
@@ -67,6 +67,8 @@ source .venv/bin/activate  # On Windows: .venv\Scripts\activate
 uv pip install -e ".[dev]"
 ```
 
+With `make`, `make install` does the same from `uv.lock` (`uv sync --frozen --extra dev`).
+
 ### 3. Set Up Pre-commit Hooks
 
 Pre-commit hooks ensure code quality and consistency before commits:
@@ -75,6 +77,8 @@ Pre-commit hooks ensure code quality and consistency before commits:
 pre-commit install
 pre-commit install --hook-type commit-msg
 ```
+
+Or run `make hooks`.
 
 ### 4. Configure Environment
 
@@ -260,6 +264,7 @@ expired. Now it automatically re-authenticates.
 
 1. Ensure all tests pass: `pytest`
 2. Ensure code passes all pre-commit checks: `pre-commit run --all-files`
+   (`make ci` runs these plus every other blocking CI check: lint, bandit, docstring coverage and the 80% coverage gate)
 3. Update the `README.md` or other documentation with details of changes
 4. Update the `API.md` if you've added new MCP tools or resources
 5. Rebase your branch on the latest `main` if needed
@@ -354,11 +359,11 @@ See `AI_GIT_PRACTICES.md` and `CONTRIBUTION_BEST_PRACTICES.md` for additional AI
 
 ### Bug Report Handler
 
-The repository includes an automated bug report handler that activates when issues are created with `[Bug]` in the title:
+The repository includes an automated bug report handler that activates when issues are created with `[Bug]` in the title by a repository owner, organization member or collaborator:
 
 **How It Works:**
 
-1. **Automatic Trigger:** The workflow activates when a new issue is opened with `[Bug]` in the title
+1. **Automatic Trigger:** The workflow activates when an issue with `[Bug]` in the title is opened, edited or labeled, and its author's association with the repository is `OWNER`, `MEMBER` or `COLLABORATOR`. Bug reports from other accounts are not sent to the automated handler, because the handler can push branches and open pull requests and the issue text is its prompt. A maintainer reviews those reports by hand.
 2. **Intelligent Analysis:** Claude AI analyzes the bug report to determine if it's:
    - A real bug that needs fixing
    - A usage misunderstanding that needs clarification
@@ -371,7 +376,7 @@ The repository includes an automated bug report handler that activates when issu
 
 **What to Expect:**
 
-- The workflow typically responds within a few minutes
+- For bug reports from owners, members and collaborators, the workflow typically responds within a few minutes
 - It will add appropriate labels (bug, documentation, needs-investigation, etc.)
 - It may create a pull request if the bug can be automatically fixed
 - It will always provide helpful feedback to the issue reporter

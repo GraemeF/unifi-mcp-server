@@ -1,8 +1,43 @@
-# UniFi Network API Documentation (v10.3.55)
+# UniFi Network API Documentation (v11.0.97)
 
 ## Overview
 
-This document provides comprehensive reference documentation for the UniFi Network API version 10.3.55. Each UniFi Application has its own API endpoints running locally on each site, offering detailed analytics and control related to that specific application. For a single endpoint with high-level insights across all your UniFi sites, refer to the [UniFi Site Manager API](https://developer.ui.com/).
+This document provides comprehensive reference documentation for the UniFi Network API version 11.0.97. Each UniFi Application has its own API endpoints running locally on each site, offering detailed analytics and control related to that specific application. For a single endpoint with high-level insights across all your UniFi sites, refer to the [UniFi Site Manager API](https://developer.ui.com/).
+
+## Operator usage
+
+### Objective
+
+Treat this as the source of truth for Network API shape when verifying endpoint coverage, creating mocks, or checking drift against implementation.
+
+### Prerequisites
+
+- You know the controller type and the applicable API base path.
+- You know whether you are validating a read path, write path, or model/schema change.
+- You have the current roadmap and phase docs available for cross-checking.
+
+### Procedure
+
+1. Use the table of contents to find the domain you are changing.
+2. Confirm the version history before assuming schema or field stability.
+3. Check the roadmap alignment note to see whether the behavior is implemented or planned.
+4. Use the relevant endpoint details to build tests, runbooks, or operational checks.
+
+### Verification
+
+- The endpoint surface in this doc matches the code and fixtures.
+- New fields or schemas are reflected in tests and runbooks.
+- The doc does not describe future phase work as already shipped.
+
+### Rollback
+
+- If drift is detected, revert the doc claim to the last known-good surface and log the discrepancy for the next phase update.
+
+### Common failure modes
+
+- Copying upstream API details without checking whether the repo supports them yet.
+- Missing a schema drift when the version history changes.
+- Using this reference without checking the phase-specific runbooks for operator procedure.
 
 ## Table of Contents
 
@@ -34,6 +69,14 @@ This document provides comprehensive reference documentation for the UniFi Netwo
 
 ## Version History
 
+### v11.0.97 (October 2026)
+
+Verified against the canonical OpenAPI spec snapshot (`scripts/scraped-api-spec-v11.0.97.json`, audit 2026-10-27). Endpoint count unchanged (73 total, 44 paths) — the Integration API surface has been stable since v10.3.55; all 73 operations confirmed covered by this document. Two optional fields were added to the live spec: `reportFlowEnabled` (boolean) on the firewall-policy create/read/patch schemas, and a `DISABLED` enum value on the read-only `Wireless radio overview` schema's `txPowerMode` field. Neither reaches this server's current implementation: firewall policy CRUD and AP radio configuration both call the v2 local API / legacy `rest/device` endpoints rather than the public Integration API paths these fields belong to (`/v1/sites/{siteId}/firewall/policies/*`), per the existing architecture documented in `DEVELOPMENT_PLAN.md` §2.1. Recorded as a documented, not-yet-implemented capability rather than acted on, since confirming the v2/legacy endpoints' own field support needs a live controller. Also reconfirmed Protect unchanged at v7.3.70 against the pinned v7.3.68 snapshot (same 74 operations, 55 paths, 302 schemas, zero property changes). See `DEVELOPMENT_PLAN.md` §2.3 for the full audit findings.
+
+### v10.6.106 (September 2026)
+
+Verified against the canonical OpenAPI spec snapshot (`scripts/scraped-api-spec-v10.6.106.json`, audit 2026-09-26). Endpoint count unchanged (73 total, 44 paths) — the Integration API surface has been stable since v10.3.55; all 73 operations confirmed covered by this document. Cleanup: embedded v10.1.68 example payloads and reference links updated to v10.6.106. See `DEVELOPMENT_PLAN.md` §2.3 for the full audit findings.
+
 ### v10.3.55 (April 2026)
 
 Updated from OpenAPI spec extracted from UniFi Network 10.3.55. Endpoint count unchanged (73 total). Key schema changes:
@@ -57,6 +100,12 @@ Updated from OpenAPI spec extracted from UniFi Network 10.3.55. Endpoint count u
 ### v10.2.105 (Prior)
 
 Previous baseline. Added Switching section (Switch Stacks, MC-LAG Domains, LAGs), WiFi broadcast parity, and firewall zone/policy endpoints.
+
+---
+
+## Roadmap alignment
+
+This reference currently covers the Network API surface (verified against v10.6.106) plus the Phase 3 Protect read surfaces (cameras, NVRs, devices, views, and events) at their v6-era versions. The Protect v7.3.68 additions are documented below as a planned, not-yet-implemented surface. The broader product roadmap still adds Mobility, InnerSpace, and Carrier Fabric coverage (Phase 6), multi-controller orchestration, dry-run controls, metrics, audit logging, and webhook/event-bus documentation in separate phase-specific docs. Access remains blocked upstream (no official spec published as of 2026-09-26).
 
 ---
 
@@ -436,6 +485,10 @@ Retrieve a paginated list of local sites managed by this Network application.
 
 Endpoints to list, inspect, and interact with UniFi devices.
 
+### Legacy Switch Port Profile Implementation
+
+The MCP switch-port tools use the legacy `/ea/sites/{site}/stat/device`, `rest/portconf`, and `rest/device/{device_id}` routes to read profiles and apply device overrides. `get_device_port_overrides` joins each port's `portconf_id` to its profile. `set_device_port_native_network` assigns an existing suitable profile and reads the device and profile back. Once the expected target `portconf_id` is observed, disappearance is tolerated only for the target port's profile-governed duplicate keys `autoneg`, `voice_networkconf_id`, `forward`, `native_networkconf_id`, `tagged_vlan_mgmt`, `tagged_networkconf_ids`, and `excluded_networkconf_ids`. Those same keys may disappear on another port only when that port's existing `portconf_id` is unchanged. Changed values, any other missing target key (including `poe_mode` or `name`), and any other port-field change still fail verification. `set_device_port_overrides` verifies only the fields explicitly requested by the caller. The native-network write and requested-field override read-back were confirmed live.
+
 ### List Devices Pending Adoption
 
 - **Method:** `GET`
@@ -616,6 +669,31 @@ Removes (unadopts) an adopted device from the site. If the device is online, it 
 | `deviceId` | string (uuid) | Yes |
 
 **Response:** `200 OK`
+
+---
+
+### Device Migration (legacy commands)
+
+Local gateway only. Both commands key on the device MAC and are sent to the
+site the device is in now.
+
+**Move to another site on this controller**
+
+- **Method:** `POST`
+- **Endpoint:** `/api/s/{site}/cmd/sitemgr`
+- **Body:** `{"cmd": "move-device", "site": "<target site _id>", "mac": "<mac>"}`
+- **MCP Tool:** `move_device_to_site()`
+- `site` is the target site's 24-hex `_id`, which only the legacy `/api/self/sites` listing returns. The tool resolves it from a short name, UI description, or `_id`.
+
+**Migrate to another controller**
+
+- **Method:** `POST`
+- **Endpoint:** `/api/s/{site}/cmd/devmgr`
+- **Body:** `{"cmd": "migrate", "mac": "<mac>", "inform_url": "http://<host>:8080/inform"}`; `{"cmd": "cancel-migrate", "mac": "<mac>"}` aborts
+- **MCP Tools:** `migrate_device()`, `cancel_device_migration()`
+- After `migrate` the device appears on the new controller as pending adoption.
+
+**Verification:** unit-tested against mocked responses; not yet exercised on live hardware.
 
 ---
 
@@ -906,6 +984,45 @@ Endpoints to create, update, or remove WiFi networks (SSIDs). Supports configura
 | `force` | boolean | false |
 
 **Response:** `200 OK`
+
+---
+
+### AP Groups (GET, POST, PUT, and DELETE confirmed)
+
+Live read-only verification confirmed that the legacy `/api/s/{site}/rest/apgroup`
+route returns `400 api.err.InvalidObject`. The working local GET is
+`/proxy/network/v2/api/site/{site}/apgroups`; it returns a plain JSON list with
+records containing `_id`, `name`, `device_macs`, `for_wlanconf`,
+`attr_no_delete`, and optional `attr_hidden_id`. The all-AP group is marked
+`for_wlanconf=false` and has `attr_hidden_id="default"`. Per-WLAN groups use
+`for_wlanconf=true` (the UI commonly names them `devices_ap_group`).
+
+| Method | Endpoint | Payload/status |
+|---|---|---|
+| `GET` | `/proxy/network/v2/api/site/{site}/apgroups` | Confirmed route and plain-list response |
+| `POST` | `/proxy/network/v2/api/site/{site}/apgroups` | Confirmed HTTP 201: `{ "name": "<group name>", "device_macs": ["<AP MAC>"], "for_wlanconf": true }`; response is an object containing `_id` |
+| `PUT` | `/proxy/network/v2/api/site/{site}/apgroups/{id}` | Confirmed HTTP 200: same body as `POST`; returns the updated plain object |
+| `DELETE` | `/proxy/network/v2/api/site/{site}/apgroups/{id}` | Confirmed HTTP 204 with empty body; used only for safe rollback |
+
+PUT to a nonexistent group ID returns HTTP 404 with `api.err.ApGroupDoesNotExist`.
+A deleted group can remain in subsequent list results for about a minute.
+Read-back and rollback must not depend on the list hiding a deleted group
+immediately. Write verification retries stale reads up to six times with 2.5
+seconds between checks. WLAN create/update can chain checks and take about 40
+seconds in the worst case, so MCP clients should set a suitable tool timeout.
+The MCP never adopts, updates, restores, or deletes groups with `attr_hidden_id` set,
+`attr_no_delete=true`, or `for_wlanconf=false`; it also avoids shared groups.
+Gateway devices whose MAC appears in the default All APs group are also treated
+as access points by AP selectors. A WLAN group is updated in place only when it
+is linked to that WLAN, unshared, mutable, and named for the tool-created WLAN;
+UI-created groups stay untouched and a new group is created instead. These
+selection and rollback behaviors are mock-tested.
+
+Write verification checks the WLAN's `ap_group_mode` and referenced group ID,
+then compares the group's case-insensitive `device_macs` set. Member list order
+and unrelated controller-added fields do not affect the check. Rollback locates
+the group by ID and verifies the restored member set rather than comparing the
+entire controller record.
 
 ---
 
@@ -1408,6 +1525,8 @@ Create a new firewall policy on a site.
 | `schedule` | object | No | Defines date and time when the entity is active. If null, the entity is always active. |
 
 **Response:** Returns created policy with all fields including `id`, `index`, and `metadata`.
+
+**Network ID mapping:** The MCP firewall policy tools accept either the legacy network `_id` or `external_id`, validate each against `/ea/sites/{site}/rest/networkconf`, and send the internal `_id` in v2 `source.network_ids` and `destination.network_ids`. Policy targets must be present in `networkconf`; VPN/WAN pseudo-networks that are not listed there are rejected. Zone create/update/assignment uses the same legacy list to validate IDs, then sends `external_id` values as integration `networkIds`. Network identifiers are validated against the `networkconf` list before the mapped values are sent.
 
 ### Get Firewall Policy
 
@@ -2033,6 +2152,29 @@ Create a new traffic matching list on a site.
 | `name` | string | Yes (non-empty) |
 | `items` | array | Yes (non-empty) |
 
+**Item shape (issue #282).** Each entry is an object carrying a `type`
+discriminator, not a bare string — the API rejects a string with "Missing
+`$.items[0].type` value". The MCP tools accept plain values (`"80"`,
+`"192.168.3.0/24"`) and map them onto the right object for the list type,
+or accept the objects directly:
+
+| List type | Item types | Value fields |
+|------------|------------|--------------|
+| `PORTS` | `PORT_NUMBER`, `PORT_NUMBER_RANGE` | `value`, or `start`/`stop` |
+| `IPV4_ADDRESSES` | `IP_ADDRESS`, `IP_ADDRESS_RANGE`, `SUBNET` | `value`, or `start`/`stop` |
+| `IPV6_ADDRESSES` | `IP_ADDRESS`, `SUBNET` | `value` |
+
+```json
+{
+  "type": "PORTS",
+  "name": "Common Web Ports",
+  "items": [
+    {"type": "PORT_NUMBER", "value": 80},
+    {"type": "PORT_NUMBER", "value": 443}
+  ]
+}
+```
+
 ### Get Traffic Matching List ✅
 
 Get an existing traffic matching list on a site.
@@ -2099,13 +2241,13 @@ UniFi's QoS system provides comprehensive traffic prioritization and shaping cap
 
 - **QoS Profiles**: Define traffic priority levels (0-7) with DSCP marking (0-63) for bandwidth guarantees
 - **ProAV Protocols**: Pre-configured templates for professional audio/video standards (Dante, Q-SYS, SDVoE, AVB, RAVENNA, NDI, SMPTE 2110)
-- **Smart Queue Management (SQM)**: Bufferbloat mitigation using fq_codel or CAKE algorithms
+- **Smart Queue Management (SQM)**: Bufferbloat mitigation using fq_codel on the WAN
 - **Traffic Routes**: Policy-based routing rules with match criteria (IP, port, protocol, VLAN) and actions (allow, deny, mark, shape)
 
 **Best Practices:**
 - Use priority levels 5-7 for real-time traffic (voice, video conferencing)
 - Apply DSCP marking EF (46) for voice, AF41 (34) for high-quality video
-- Enable SQM on WAN interfaces <300 Mbps for best bufferbloat mitigation
+- Enable SQM on WAN interfaces under 300 Mbps for best bufferbloat mitigation
 - Use reference profiles (voice-first, video-conferencing, cloud-gaming) as starting points
 - Test QoS rules during peak hours to validate bandwidth guarantees
 
@@ -2373,199 +2515,137 @@ Validate that network infrastructure meets ProAV protocol requirements.
 
 ---
 
-### Get Smart Queue Config ✅
+### Smart Queues (WAN fq_codel)
 
-Retrieve Smart Queue Management (SQM) configuration for a WAN interface.
+Smart Queues are not a separate API resource. They are three fields on the WAN
+network record served by the Local API's `rest/networkconf` collection:
+
+| Field | Type | Units | Description |
+|-------|------|-------|-------------|
+| `wan_smartq_enabled` | boolean | — | Whether the fq_codel shaper is on |
+| `wan_smartq_down_rate` | number | **kbps** | Shaped download rate |
+| `wan_smartq_up_rate` | number | **kbps** | Shaped upload rate |
+
+**Units:** the controller stores both rates in **kbps**, even though the UniFi UI
+displays them in Mbps. The MCP tools take and return **Mbps** and convert on
+both read and write. Writing a Mbps-scale value straight to the field shapes the
+line to about a thousandth of the intended rate (verified live: writing `840`
+capped a ~940 Mbps line at 0.84 Mbps).
+
+**WAN selection:** both tools accept an optional `wan_network_id` (the WAN
+record's `_id`). If it is omitted, they use the first `networkconf` record with
+`purpose: "wan"`.
+
+### Get Smart Queue Status ✅
+
+Read the Smart Queue configuration of a WAN.
 
 - **Method:** `GET`
-- **Endpoint:** `/v1/sites/{siteId}/qos/smart-queue/{wanId}`
-- **MCP Tool:** `get_smart_queue_config()`
-- **Implementation:** v0.2.0 Phase 3 (82% coverage)
+- **Endpoint:** `/api/s/{site}/rest/networkconf` (filtered to `purpose: "wan"`)
+- **MCP Tool:** `get_smart_queue_status(site_id, wan_network_id=None)`
 
-**Response:** `200 OK`
+**Tool Response:**
 
 ```json
 {
-  "_id": "wan-001",
-  "algorithm": "fq_codel",
-  "download_kbps": 100000,
-  "upload_kbps": 20000,
-  "overhead_bytes": 44,
-  "atm_mode": false,
-  "enabled": true
+  "wan_network_id": "5f0c...a1",
+  "wan_name": "Primary (WAN1)",
+  "enabled": true,
+  "download_mbps": 900.0,
+  "upload_mbps": 40.0
 }
 ```
+
+`download_mbps` and `upload_mbps` are `null` if the controller has no rate
+stored.
 
 ---
 
 ### Configure Smart Queue ✅
 
-Configure Smart Queue Management for bufferbloat mitigation on a WAN interface.
+Enable, retune, or disable Smart Queues on a WAN.
 
-- **Method:** `POST`
-- **Endpoint:** `/v1/sites/{siteId}/qos/smart-queue/{wanId}`
-- **MCP Tool:** `configure_smart_queue()`
-- **Implementation:** v0.2.0 Phase 3 (82% coverage)
+- **Method:** `PUT`
+- **Endpoint:** `/api/s/{site}/rest/networkconf/{networkId}`
+- **MCP Tool:** `configure_smart_queue(site_id, enabled=True, download_mbps=None, upload_mbps=None, wan_network_id=None, confirm=False, dry_run=False)`
 - **Requires:** `confirm=true`
 - **Supports:** `dry_run=true`
 
-**Request Body:**
+**Tool Parameters:**
 
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `download_kbps` | number | Yes | Download bandwidth in Kbps |
-| `upload_kbps` | number | Yes | Upload bandwidth in Kbps |
-| `algorithm` | string | No | "fq_codel" or "cake" (default: fq_codel) |
-| `overhead_bytes` | number | No | Protocol overhead (default: 44) |
-| `atm_mode` | boolean | No | ATM cell overhead (default: false) |
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `site_id` | string | Yes | Site identifier |
+| `enabled` | boolean | No | Turn the shaper on or off (default: `true`) |
+| `download_mbps` | number | When enabling | Shaped download rate, 1–100000 Mbps |
+| `upload_mbps` | number | When enabling | Shaped upload rate, 1–100000 Mbps |
+| `wan_network_id` | string | No | WAN `networkconf` `_id` (default: primary WAN) |
 
-**Example Request:**
+To disable, call with `enabled=false`; the rates can be omitted.
+
+**Request Body sent to the controller** (for `download_mbps=900, upload_mbps=40`):
 
 ```json
 {
-  "download_kbps": 95000,
-  "upload_kbps": 19000,
-  "algorithm": "cake",
-  "overhead_bytes": 44,
-  "atm_mode": false
+  "wan_smartq_enabled": true,
+  "wan_smartq_down_rate": 900000,
+  "wan_smartq_up_rate": 40000
 }
 ```
 
-**Performance Note:** SQM is most effective for connections <300 Mbps. Above 300 Mbps, CPU overhead may impact performance.
+Rate fields are only included when the matching argument is given.
 
-**Response:** `200 OK`
+**Tool Response:** Same shape as `get_smart_queue_status`. The values are read
+back from the controller after the write, so they show what was stored rather
+than what was requested. With `dry_run=true`, the tool returns
+`{"dry_run": true, "wan_network_id": ..., "payload": {...}}` and sends nothing.
 
----
+**Warning:** Applying the change reprovisions the gateway, which can briefly
+interrupt WAN traffic.
 
-### Disable Smart Queue ✅
-
-Disable Smart Queue Management on a WAN interface.
-
-- **Method:** `DELETE`
-- **Endpoint:** `/v1/sites/{siteId}/qos/smart-queue/{wanId}`
-- **MCP Tool:** `disable_smart_queue()`
-- **Implementation:** v0.2.0 Phase 3 (82% coverage)
-- **Requires:** `confirm=true`
-
-**Response:** `200 OK`
+**Performance Note:** Smart Queues work best on connections below ~300 Mbps.
+Above that, gateway CPU overhead may limit throughput.
 
 ---
 
 ### List Traffic Routes ✅
 
-List all policy-based traffic routing rules.
+List UniFi **Traffic Routes** (policy-based routing rules, e.g. sending selected clients or domains through a VPN client network).
 
 - **Method:** `GET`
-- **Endpoint:** `/v1/sites/{siteId}/qos/routes`
-- **MCP Tool:** `list_traffic_routes()`
-- **Implementation:** v0.2.0 Phase 3 (82% coverage)
+- **Endpoint:** `/proxy/network/v2/api/site/{site}/trafficroutes` (local gateway only)
+- **MCP Tool:** `list_traffic_routes(site_id, limit=100, offset=0)`
+- **Note:** Earlier versions read `/api/s/{site}/rest/routing`, which serves static routes, so this tool always returned `[]` (issue #171). An unexpected response shape now raises an error instead of being reported as an empty list.
 
-**Query Parameters:**
-
-| Parameter | Type | Default |
-|-----------|------|---------|
-| `offset` | number | 0 |
-| `limit` | number | 100 |
-
-**Response:** `200 OK`
+**Response:** `200 OK`, a bare JSON array (keys verbatim, values illustrative)
 
 ```json
-{
-  "data": [
-    {
-      "_id": "route-001",
-      "name": "VoIP Priority Route",
-      "action": "mark",
-      "priority": 100,
-      "match_criteria": {
-        "source_ip": "192.168.1.0/24",
-        "destination_port": 5060,
-        "protocol": "udp"
-      },
-      "dscp_marking": 46,
-      "enabled": true
-    }
-  ],
-  "total": 12,
-  "offset": 0,
-  "limit": 100
-}
+[
+  {
+    "_id": "route-001",
+    "description": "Laptop via VPN",
+    "enabled": true,
+    "matching_target": "INTERNET",
+    "network_id": "vpn-client-network-id",
+    "next_hop": "",
+    "kill_switch_enabled": true,
+    "domains": [],
+    "ip_addresses": [],
+    "ip_ranges": [],
+    "regions": [],
+    "target_devices": [
+      { "network_id": "lan-network-id", "type": "NETWORK" },
+      { "client_mac": "aa:bb:cc:dd:ee:ff", "type": "CLIENT" }
+    ]
+  }
+]
 ```
 
----
+`matching_target` is one of `INTERNET`, `DOMAIN`, `IP` or `REGION`; the matching `domains`, `ip_addresses`, `ip_ranges` or `regions` list holds the criteria. `network_id` is the interface traffic egresses through.
 
-### Create Traffic Route ✅
+### Create / Update / Delete Traffic Route ❌ (removed)
 
-Create a new policy-based traffic routing rule.
-
-- **Method:** `POST`
-- **Endpoint:** `/v1/sites/{siteId}/qos/routes`
-- **MCP Tool:** `create_traffic_route()`
-- **Implementation:** v0.2.0 Phase 3 (82% coverage)
-- **Requires:** `confirm=true`
-
-**Request Body:**
-
-| Field | Type | Required | Constraints |
-|-------|------|----------|-------------|
-| `name` | string | Yes | Unique route name |
-| `action` | string | Yes | "allow", "deny", "mark", "shape" |
-| `priority` | number | No | 1-1000 (default: 100) |
-| `source_ip` | string | No | CIDR notation |
-| `destination_ip` | string | No | CIDR notation |
-| `source_port` | number | No | 1-65535 |
-| `destination_port` | number | No | 1-65535 |
-| `protocol` | string | No | "tcp", "udp", "icmp" |
-| `vlan_id` | number | No | 1-4094 |
-| `dscp_marking` | number | No | 0-63 (for "mark" action) |
-| `bandwidth_limit_kbps` | number | No | ≥0 (for "shape" action) |
-| `enabled` | boolean | No | Default: true |
-
-**Example Request:**
-
-```json
-{
-  "name": "Zoom QoS Priority",
-  "action": "mark",
-  "priority": 200,
-  "match_criteria": {
-    "destination_port": 8801,
-    "protocol": "udp"
-  },
-  "dscp_marking": 34,
-  "enabled": true
-}
-```
-
-**Response:** `201 Created`
-
----
-
-### Update Traffic Route ✅
-
-Update an existing traffic routing rule.
-
-- **Method:** `PATCH`
-- **Endpoint:** `/v1/sites/{siteId}/qos/routes/{routeId}`
-- **MCP Tool:** `update_traffic_route()`
-- **Implementation:** v0.2.0 Phase 3 (82% coverage)
-- **Requires:** `confirm=true`
-
-**Response:** `200 OK`
-
----
-
-### Delete Traffic Route ✅
-
-Delete a traffic routing rule.
-
-- **Method:** `DELETE`
-- **Endpoint:** `/v1/sites/{siteId}/qos/routes/{routeId}`
-- **MCP Tool:** `delete_traffic_route()`
-- **Implementation:** v0.2.0 Phase 3 (82% coverage)
-- **Requires:** `confirm=true`
-
-**Response:** `200 OK`
+`create_traffic_route`, `update_traffic_route` and `delete_traffic_route` were removed (issue #171). They posted a document (`action`, `match_criteria`, `dscp_marking`, `priority`, ...) matching no UniFi resource to `rest/routing`. They will return once the v2 write path (`POST /trafficroutes`, `PUT` / `DELETE /trafficroutes/{id}`) has been verified against real hardware.
 
 ---
 
@@ -2615,7 +2695,7 @@ UniFi's Backup and Restore system provides critical disaster recovery capabiliti
 - **Cloud Sync**: Optionally sync backups to UniFi Cloud (requires account)
 
 **Backup Types:**
-- **Network Backups** (<10 MB): Network settings, device configurations, WiFi networks, firewall rules (fastest, recommended for frequent backups)
+- **Network Backups** (under 10 MB): Network settings, device configurations, WiFi networks, firewall rules (fastest, recommended for frequent backups)
 - **System Backups** (10-100+ MB): Complete OS, application, and device configurations (comprehensive, recommended for major changes)
 
 **Best Practices:**
@@ -2667,7 +2747,21 @@ Create a new backup of the specified type.
 }
 ```
 
-**Note**: Network backups complete in <30 seconds, system backups may take 1-3 minutes.
+**Note**: Network backups complete in under 30 seconds, system backups may take 1-3 minutes.
+
+**Note (verified live, issue #281)**: on a UniFi OS console the `cmd/backup`
+response carries a `url` naming the console's own `/dl/` tree, not the
+`/data/backup/` path shown above:
+
+```json
+{"meta": {"rc": "ok"}, "data": [{"url": "/dl/backup/10.6.109.unf"}]}
+```
+
+The backup file is served from `/proxy/network/dl/backup/{filename}`, and
+an automatic backup from `/proxy/network/dl/autobackup/{filename}`. A
+manual backup is named for the version it was taken from (`10.6.109.unf`),
+not the `backup_YYYY-MM-DD_HH-MM-SS.unf` pattern shown above. The
+`/proxy/network/data/backup/{filename}` path answers 404 for both.
 
 ---
 
@@ -2685,17 +2779,19 @@ Retrieve metadata for all available backup files.
 ```json
 [
   {
-    "backup_id": "backup_20260124_123456",
-    "filename": "backup_2026-01-24_12-34-56.unf",
-    "backup_type": "NETWORK",
-    "created_at": "2026-01-24T12:34:56Z",
-    "size_bytes": 8456192,
-    "version": "10.1.68",
-    "is_valid": true,
-    "cloud_synced": true
+    "filename": "autobackup_10.6.109_20261101_0630_1793514600049.unf",
+    "time": 1793514600049,
+    "size": 113808,
+    "version": "10.6.109",
+    "cat": null,
+    "datetime": "2026-11-01 06:30"
   }
 ]
 ```
+
+**Note (verified live)**: this is the shape a UniFi OS console answers
+with. The entries carry no per-item URL, so the download path is built
+from the filename — see [Download Backup](#download-backup).
 
 ---
 
@@ -2723,16 +2819,30 @@ Retrieve detailed information about a specific backup.
 Download a backup file to local storage.
 
 - **Method:** `GET`
-- **Endpoint:** `/api/backup/download/{filename}`
+- **Endpoint:** `/proxy/network/dl/autobackup/{filename}` (automatic backup) or `/proxy/network/dl/backup/{filename}` (manual backup)
 - **MCP Tool:** `download_backup()`
 - **Implementation:** v0.2.0 Phase 4 (86% coverage)
+
+**Note (verified live, issue #281)**: a UniFi OS console serves backup
+files from its `/dl/` tree, one directory per kind. The filename goes in
+the path verbatim, and the directory follows the kind of backup:
+
+| Backup | Path |
+|--------|------|
+| Automatic (`autobackup_*.unf`) | `/proxy/network/dl/autobackup/{filename}` |
+| Manual (`<version>.unf`, e.g. `10.6.109.unf`) | `/proxy/network/dl/backup/{filename}` |
+
+The `/api/backup/download/{filename}` route below is the legacy Network
+Application Server surface, not the console's; on a console it does not
+answer. The console's own `cmd/backup` response names the same tree
+(`{"url": "/dl/backup/10.6.109.unf"}`).
 
 **Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `backup_filename` | string | Yes | Backup filename to download |
-| `output_path` | string | Yes | Local filesystem path to save |
+| `backup_filename` | string | Yes | Backup filename (a single path component; separators and `..` are rejected) |
+| `output_path` | string | Yes | Filename to save under. Only the filename is used — any directory component is ignored and the file is written inside `UNIFI_BACKUP_DOWNLOAD_DIR` (default: the current working directory) |
 | `verify_checksum` | boolean | No | Calculate SHA256 checksum (default: true) |
 
 **Example Usage:**
@@ -2740,8 +2850,8 @@ Download a backup file to local storage.
 ```python
 result = await download_backup(
     site_id="default",
-    backup_filename="backup_2026-01-24.unf",
-    output_path="/backups/unifi_backup.unf",
+    backup_filename="autobackup_10.6.109_20261101_0630_1793514600049.unf",
+    output_path="unifi_backup.unf",
     settings=settings
 )
 print(f"Downloaded: {result['size_bytes']} bytes")
@@ -2754,14 +2864,16 @@ print(f"Checksum: {result['checksum']}")
 
 Permanently delete a backup file from controller storage.
 
-- **Method:** `DELETE`
-- **Endpoint:** `/api/backup/delete-backup`
+- **Method:** `POST`
+- **Endpoint:** `/proxy/network/api/s/{site}/cmd/backup` with `{"cmd": "delete-backup", "filename": "..."}` (local) — `/ea/sites/{site}/backups/{filename}` (cloud)
 - **MCP Tool:** `delete_backup()`
 - **Implementation:** v0.2.0 Phase 4 (86% coverage)
 - **Requires:** `confirm=true`
 - **Supports:** `dry_run=true`
 
 **Warning**: This operation cannot be undone. Ensure backup is downloaded or unnecessary before deletion.
+
+**Verified live** on a UniFi OS console (Network 10.6.109): the command is recognised — a wrong payload key answers `400 api.err.Invalid`, an unknown filename answers `404 api.err.NotFound` — and the server reports the backup it cannot find. The route the tool used before, `DELETE /proxy/network/api/backup/delete-backup/{filename}`, answers `401 api.err.NoSiteContext` on a console: it needs a site context it never carried. A console-level manual backup is not in the Network application's backup manager, so the console's own backup API (`/api/backup/*`, which answers `401` to the Network API key) is the only surface that reaches it.
 
 ---
 
@@ -2838,7 +2950,7 @@ Validate a backup file before restore.
   "checksum_valid": true,
   "format_valid": true,
   "version_compatible": true,
-  "backup_version": "10.1.68",
+  "backup_version": "10.6.106",
   "warnings": [],
   "errors": [],
   "size_bytes": 8456192,
@@ -3130,133 +3242,95 @@ List all managed sites with aggregated statistics from the Site Manager API.
 
 ---
 
-### Get Internet Health ✅
+### Get Internet Health
 
-Get internet connectivity health metrics across sites or for a specific site.
+`get_internet_health(site_id=None)` reads the latest available 5-minute record
+from the documented `GET /v1/isp-metrics/5m?duration=24h` endpoint. Without a
+site ID it returns one entry per site in the ISP metrics response; with a site
+ID it returns one entry. It does not run a speed test.
 
-- **Method:** `GET`
-- **Endpoint:** `/v1/internet/health` or `/v1/sites/{siteId}/internet/health`
-- **MCP Tool:** `get_internet_health(site_id=None)`
-- **Implementation:** v0.2.0 Phase 5 (93% coverage)
-
-**Request Body:**
-
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `site_id` | string | No | Site identifier (None for aggregate) |
-
-**Response (Aggregate):** `200 OK`
-
-```json
-{
-  "site_id": null,
-  "latency_ms": 25.5,
-  "packet_loss_percent": 0.1,
-  "jitter_ms": 2.3,
-  "bandwidth_up_mbps": 100.0,
-  "bandwidth_down_mbps": 500.0,
-  "status": "healthy",
-  "last_tested": "2026-01-24T12:00:00Z"
-}
-```
-
-**Response (Specific Site):** `200 OK`
+A record can contain latency, packet loss, WAN uptime, and `download_kbps` /
+`upload_kbps`. The latter are reported ISP metrics, not live traffic rates or
+proof of a tested connection speed. Zero or missing speed values become `null`;
+`last_reported` is the metric interval time, while `last_tested` stays `null`.
+There is no explicit health status or jitter in this response, so those values
+remain `unknown` and `null`. A site without a record returns unknown values.
 
 ```json
 {
   "site_id": "site-abc123",
-  "latency_ms": 15.0,
+  "latency_ms": 26.0,
   "packet_loss_percent": 0.0,
-  "jitter_ms": 1.0,
-  "bandwidth_up_mbps": 50.0,
-  "bandwidth_down_mbps": 200.0,
-  "status": "healthy",
-  "last_tested": "2026-01-24T12:00:00Z"
+  "jitter_ms": null,
+  "bandwidth_up_mbps": null,
+  "bandwidth_down_mbps": null,
+  "uptime_percentage": 100.0,
+  "status": "unknown",
+  "last_reported": "2026-11-24T12:05:00Z",
+  "last_tested": null
 }
 ```
 
 ---
 
-### Get Site Health Summary ✅
+### Get Site Health Summary
 
-Get health summary for all sites or a specific site.
+`get_site_health_summary(site_id=None)` reads every page of documented
+`GET /v1/sites`. It returns one summary for a site ID or a list for all sites.
+The `status` describes device availability inferred from counts: all known
+gateways offline means `down`; other offline devices mean `degraded`; known
+positive device counts with no offline devices mean `healthy`. Otherwise it is
+`unknown`. `status_source` is `device_counts` for an inferred status, and
+`status_reason` names the count rule. `reported_internet_issue_count` and
+`reported_internet_issue_types` describe issue entries separately. An entry
+without a current-state marker does not prove an active internet problem.
+The Site Manager response does not provide a last-update time, so
+`last_updated` is `null`.
 
-- **Method:** `GET`
-- **Endpoint:** `/v1/sites/health` or `/v1/sites/{siteId}/health`
-- **MCP Tool:** `get_site_health_summary(site_id=None)`
-- **Implementation:** v0.2.0 Phase 5 (93% coverage)
-
-**Request Body:**
-
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `site_id` | string | No | Site identifier (None for all sites) |
-
-**Response (All Sites):** `200 OK`
+The `statistics` structure varies by UniFi Network version. Missing device,
+client, or WAN uptime fields remain `null` rather than becoming zero.
 
 ```json
-[
-  {
-    "site_id": "site-abc123",
-    "site_name": "Main Office",
-    "status": "healthy",
-    "devices_online": 25,
-    "devices_total": 25,
-    "clients_active": 150,
-    "uptime_percentage": 99.9,
-    "last_updated": "2026-01-24T12:00:00Z"
-  },
-  {
-    "site_id": "site-def456",
-    "site_name": "Branch Office",
-    "status": "degraded",
-    "devices_online": 8,
-    "devices_total": 10,
-    "clients_active": 50,
-    "uptime_percentage": 95.0,
-    "last_updated": "2026-01-24T12:00:00Z"
-  }
-]
+{
+  "site_id": "site-abc123",
+  "site_name": "Main Office",
+  "status": "degraded",
+  "status_source": "device_counts",
+  "status_reason": "offline_devices",
+  "reported_internet_issue_count": 2,
+  "reported_internet_issue_types": ["highLatency", "wanDowntime"],
+  "devices_online": 4,
+  "devices_total": 5,
+  "clients_active": 6,
+  "uptime_percentage": 98.5,
+  "last_updated": null
+}
 ```
 
 ---
 
-### Get Cross-Site Statistics ✅
+### Get Cross-Site Statistics
 
-Get aggregated statistics across all managed sites.
-
-- **Method:** `GET`
-- **Endpoint:** `/v1/sites/statistics`
-- **MCP Tool:** `get_cross_site_statistics()`
-- **Implementation:** v0.2.0 Phase 5 (93% coverage)
-
-**Request:** No parameters required.
-
-**Response:** `200 OK`
+`get_cross_site_statistics()` totals the documented `/v1/sites` summaries.
+`sites_unknown` counts sites without enough information for a status.
+`totals_complete=false` means at least one site did not report all device and
+client counts; numeric totals then cover only the available values. Upload and
+download bandwidth totals are `null` because this tool does not measure them.
 
 ```json
 {
-  "total_sites": 5,
-  "sites_healthy": 3,
+  "total_sites": 2,
+  "sites_healthy": 0,
   "sites_degraded": 1,
-  "sites_down": 1,
-  "total_devices": 75,
-  "devices_online": 68,
-  "total_clients": 350,
-  "total_bandwidth_up_mbps": 500.0,
-  "total_bandwidth_down_mbps": 2500.0,
-  "site_summaries": [
-    {
-      "site_id": "site-abc123",
-      "site_name": "Main Office",
-      "status": "healthy",
-      "devices_online": 25,
-      "devices_total": 25,
-      "clients_active": 150,
-      "uptime_percentage": 99.9,
-      "last_updated": "2026-01-24T12:00:00Z"
-    }
-  ]
+  "sites_down": 0,
+  "sites_unknown": 1,
+  "totals_complete": false,
+  "total_devices": 5,
+  "devices_online": 4,
+  "total_clients": 6,
+  "total_bandwidth_up_mbps": null,
+  "total_bandwidth_down_mbps": null,
+  "site_summaries": []
 }
 ```
 
@@ -3345,79 +3419,42 @@ Returns an array of inventory objects for each site.
 
 ---
 
-### Compare Site Performance ✅ 🆕
+### Compare Site Performance
 
-Compare performance metrics across all sites with rankings.
-
-- **Method:** `GET`
-- **Endpoint:** `/v1/sites/performance/compare`
-- **MCP Tool:** `compare_site_performance()`
-- **Implementation:** v0.2.0 Phase 5 (93% coverage)
-
-Analyzes uptime, latency, bandwidth, and health status to identify best and worst performing sites.
-
-**Request:** No parameters required.
-
-**Response:** `200 OK`
+`compare_site_performance()` combines `/v1/sites` with the latest
+`/v1/isp-metrics/5m` records. It ranks only sites with reported WAN uptime;
+if none report uptime, the best and worst sites and average uptime are `null`.
+A missing ISP record leaves latency and bandwidth `null`, but the site still
+appears in `site_metrics`. `avg_bandwidth_up_mbps` and
+`avg_bandwidth_down_mbps` are reported ISP metric values when positive, not a
+connection speed test or current traffic rate. `health_status` has the same
+device availability meaning as the site summary and carries its source, reason,
+and reported issue fields.
 
 ```json
 {
-  "total_sites": 3,
-  "best_performing_site": {
+  "total_sites": 1,
+  "best_performing_site": null,
+  "worst_performing_site": null,
+  "average_uptime": null,
+  "average_latency_ms": null,
+  "site_metrics": [{
     "site_id": "site-abc123",
-    "site_name": "Main Office",
-    "avg_latency_ms": 10.0,
-    "avg_bandwidth_up_mbps": 100.0,
-    "avg_bandwidth_down_mbps": 500.0,
-    "uptime_percentage": 99.9,
-    "device_online_percentage": 100.0,
-    "client_count": 150,
-    "health_status": "healthy"
-  },
-  "worst_performing_site": {
-    "site_id": "site-ghi789",
-    "site_name": "Remote Office",
-    "avg_latency_ms": 150.0,
-    "avg_bandwidth_up_mbps": 20.0,
-    "avg_bandwidth_down_mbps": 100.0,
-    "uptime_percentage": 80.0,
-    "device_online_percentage": 50.0,
-    "client_count": 20,
-    "health_status": "degraded"
-  },
-  "average_uptime": 91.63,
-  "average_latency_ms": 61.67,
-  "site_metrics": [
-    {
-      "site_id": "site-abc123",
-      "site_name": "Main Office",
-      "avg_latency_ms": 10.0,
-      "uptime_percentage": 99.9,
-      "health_status": "healthy"
-    },
-    {
-      "site_id": "site-def456",
-      "site_name": "Branch Office",
-      "avg_latency_ms": 25.0,
-      "uptime_percentage": 95.0,
-      "health_status": "healthy"
-    },
-    {
-      "site_id": "site-ghi789",
-      "site_name": "Remote Office",
-      "avg_latency_ms": 150.0,
-      "uptime_percentage": 80.0,
-      "health_status": "degraded"
-    }
-  ]
+    "site_name": "Older console",
+    "avg_latency_ms": null,
+    "avg_bandwidth_up_mbps": null,
+    "avg_bandwidth_down_mbps": null,
+    "uptime_percentage": null,
+    "device_online_percentage": null,
+    "client_count": null,
+    "health_status": "unknown",
+    "health_status_source": null,
+    "health_status_reason": null,
+    "reported_internet_issue_count": null,
+    "reported_internet_issue_types": null
+  }]
 }
 ```
-
-**Use Cases:**
-- Identify sites needing infrastructure upgrades
-- Compare performance across geographic regions
-- Track improvement over time
-- SLA compliance monitoring
 
 ---
 
@@ -3595,6 +3632,18 @@ Returns all device tags defined within a site (used for WiFi Broadcast assignmen
 | `filter` | string | - |
 
 **Response:** `200 OK`
+
+### MAC Tags (legacy, writable)
+
+The Integration API only lists device tags. Tags are created and edited on the
+local gateway's legacy REST collection, where each tag is a name plus a
+`member_table` of device MAC addresses.
+
+- **Endpoint:** `/api/s/{site}/rest/tag` (`GET`, `POST`) and `/api/s/{site}/rest/tag/{tagId}` (`GET`, `PUT`, `DELETE`)
+- **Body:** `{"name": "Lobby APs", "member_table": ["aa:bb:cc:dd:ee:01"]}`
+- **MCP Tools:** `list_mac_tags()`, `get_mac_tag()`, `create_mac_tag()`, `update_mac_tag()`, `delete_mac_tag()`
+- **API mode:** local only
+- **Verification:** unit-tested against mocked responses; not yet exercised on live hardware. Writes re-read the tag when the controller does not echo it, and report any member difference as a warning.
 
 ### List DPI Categories
 
@@ -3774,7 +3823,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g "https://api.ui.com/v1/connector/consoles/{id}/*path" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>" \-H "Content-Type: application/json" \-d "{  \"action\": \"AUTHORIZE_GUEST_ACCESS\"}"
 ```
 
-**Reference:** [Connector - POST](https://developer.ui.com/network/v10.1.68/connectorpost)
+**Reference:** [Connector - POST](https://developer.ui.com/network/v10.6.106/connectorpost)
 
 ---
 
@@ -3790,7 +3839,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g "https://api.ui.com/v1/connector/consoles/{id}/*path" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>"
 ```
 
-**Reference:** [Connector - GET](https://developer.ui.com/network/v10.1.68/connectorget)
+**Reference:** [Connector - GET](https://developer.ui.com/network/v10.6.106/connectorget)
 
 ---
 
@@ -3806,7 +3855,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g -X PUT "https://api.ui.com/v1/connector/consoles/{id}/*path" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>" \-H "Content-Type: application/json" \-d "{  \"name\": \"Updated Firewall Zone\"}"
 ```
 
-**Reference:** [Connector - PUT](https://developer.ui.com/network/v10.1.68/connectorput)
+**Reference:** [Connector - PUT](https://developer.ui.com/network/v10.6.106/connectorput)
 
 ---
 
@@ -3822,7 +3871,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g -X DELETE "https://api.ui.com/v1/connector/consoles/{id}/*path" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>"
 ```
 
-**Reference:** [Connector - DELETE](https://developer.ui.com/network/v10.1.68/connectordelete)
+**Reference:** [Connector - DELETE](https://developer.ui.com/network/v10.6.106/connectordelete)
 
 ---
 
@@ -3838,7 +3887,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g -X PATCH "https://api.ui.com/v1/connector/consoles/{id}/*path" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>" \-H "Content-Type: application/json" \-d "{  \"name\": \"Updated Viewer Name\"}"
 ```
 
-**Reference:** [Connector - PATCH](https://developer.ui.com/network/v10.1.68/connectorpatch)
+**Reference:** [Connector - PATCH](https://developer.ui.com/network/v10.6.106/connectorpatch)
 
 ---
 
@@ -3848,6 +3897,29 @@ curl -L -g -X PATCH "https://api.ui.com/v1/connector/consoles/{id}/*path" \-H "A
 ## Protect API - New Endpoints
 
 *Added: 2026-01-24*
+
+### Protect Phase 3 implemented surfaces
+
+These tools are currently wired for local Protect integration via the
+`/proxy/protect/integration/v1/...` path family and are available in the
+dedicated `protect` profile.
+
+| Surface | Endpoint(s) | MCP tools / resources | Notes |
+|---|---|---|---|
+| Cameras | `/proxy/protect/integration/v1/cameras`, `/proxy/protect/integration/v1/cameras/{id}` | `protect://cameras`, `protect://cameras/{camera_id}`, `list_protect_cameras`, `get_protect_camera` | Implemented |
+| NVRs | `/proxy/protect/integration/v1/nvrs`, `/proxy/protect/integration/v1/nvrs/{id}` | `protect://nvrs`, `protect://nvrs/{nvr_id}`, `list_protect_nvrs`, `get_protect_nvr` | Implemented |
+| Devices | `/proxy/protect/integration/v1/devices`, `/proxy/protect/integration/v1/devices/{id}` | `list_protect_devices`, `get_protect_device`, `update_protect_device` | Generic Protect device inventory and updates |
+| Lights | `/proxy/protect/integration/v1/lights`, `/proxy/protect/integration/v1/lights/{id}` | `list_protect_lights`, `get_protect_light`, `update_protect_light` | Implemented |
+| Sensors | `/proxy/protect/integration/v1/sensors`, `/proxy/protect/integration/v1/sensors/{id}` | `list_protect_sensors`, `get_protect_sensor`, `update_protect_sensor` | Implemented |
+| Chimes | `/proxy/protect/integration/v1/chimes`, `/proxy/protect/integration/v1/chimes/{id}` | `list_protect_chimes`, `get_protect_chime`, `update_protect_chime` | Implemented |
+| Device subscriptions | `/proxy/protect/integration/v1/subscribe/devices` | `list_protect_device_updates`, `get_protect_subscribe_devices`, `get_protect_device_updates` | Read-only subscription feed |
+| Protect metadata | `/proxy/protect/integration/v1/meta/info` | `get_protect_meta_info` | Implemented |
+| Viewers | `/proxy/protect/integration/v1/viewers`, `/proxy/protect/integration/v1/viewers/{id}` | `list_protect_viewers`, `get_protect_viewer`, `update_protect_viewer` | Implemented |
+| Live views | `/proxy/protect/integration/v1/liveviews`, `/proxy/protect/integration/v1/liveviews/{id}` | `list_protect_live_views`, `get_protect_live_view`, `create_protect_live_view`, `update_protect_live_view` | Implemented |
+| Events | `/proxy/protect/integration/v1/subscribe/events` | `list_protect_events`, `get_protect_subscribe_events`, `get_protect_event_messages` | Read-only event feed |
+| Alarm webhooks | `/proxy/protect/integration/v1/alarm-manager/webhook/{id}` | `send_protect_alarm_webhook` | Implemented |
+
+Snapshot helpers, media streams, talkback, and PTZ endpoints are still planned and should not be treated as live MCP tools yet.
 
 ### Connector - POST
 
@@ -3861,7 +3933,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g "https://api.ui.com/v1/connector/consoles/{id}/*path" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>" \-H "Content-Type: application/json" \-d "{  \"action\": \"AUTHORIZE_GUEST_ACCESS\"}"
 ```
 
-**Reference:** [Connector - POST](https://developer.ui.com/protect/v6.2.83/connectorpost)
+**Reference:** [Connector - POST](https://developer.ui.com/protect/v7.3.68/connectorpost)
 
 ---
 
@@ -3877,7 +3949,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g "https://api.ui.com/v1/connector/consoles/{id}/*path" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>"
 ```
 
-**Reference:** [Connector - GET](https://developer.ui.com/protect/v6.2.83/connectorget)
+**Reference:** [Connector - GET](https://developer.ui.com/protect/v7.3.68/connectorget)
 
 ---
 
@@ -3893,7 +3965,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g -X PUT "https://api.ui.com/v1/connector/consoles/{id}/*path" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>" \-H "Content-Type: application/json" \-d "{  \"name\": \"Updated Firewall Zone\"}"
 ```
 
-**Reference:** [Connector - PUT](https://developer.ui.com/protect/v6.2.83/connectorput)
+**Reference:** [Connector - PUT](https://developer.ui.com/protect/v7.3.68/connectorput)
 
 ---
 
@@ -3909,7 +3981,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g -X DELETE "https://api.ui.com/v1/connector/consoles/{id}/*path" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>"
 ```
 
-**Reference:** [Connector - DELETE](https://developer.ui.com/protect/v6.2.83/connectordelete)
+**Reference:** [Connector - DELETE](https://developer.ui.com/protect/v7.3.68/connectordelete)
 
 ---
 
@@ -3925,7 +3997,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g -X PATCH "https://api.ui.com/v1/connector/consoles/{id}/*path" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>" \-H "Content-Type: application/json" \-d "{  \"name\": \"Updated Viewer Name\"}"
 ```
 
-**Reference:** [Connector - PATCH](https://developer.ui.com/protect/v6.2.83/connectorpatch)
+**Reference:** [Connector - PATCH](https://developer.ui.com/protect/v7.3.68/connectorpatch)
 
 ---
 
@@ -3943,6 +4015,8 @@ curl -L -g "https://api.ui.com/v1/isp-metrics/{type}/query" \-H "Accept: applica
 ---
 
 ### List SD-WAN Configs
+
+**Implementation reconciliation (2026-11-08, `311fce7`):** The official Site Manager v1.0.0 OpenAPI at https://developer.ui.com/site-manager/v1.0.0/openapi.json defines GET `/v1/sd-wan-configs`, GET `/v1/sd-wan-configs/{id}`, and GET `/v1/sd-wan-configs/{id}/status` against `https://api.ui.com`. The repository client formerly used `/v1/sdwan/configs`, while this document already had the official paths. The list returns `{data: [{id, name, type}], httpStatusCode, traceId}` and declares no pagination. Detail includes settings/hubs/spokes; status includes generation/application and tunnel records, not a single fabricated deployment health. This is config/status read coverage only, not typed destination/performance policy support or policy authoring. Local mocks do not prove account-level interoperability.
 
 Endpoints combined into Ansible Modules for customized workflows.
 
@@ -3990,7 +4064,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g "https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/network/integration/v1/sites/{siteId}/devices" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>" \-H "Content-Type: application/json" \-d "{  \"macAddress\": \"string\",  \"ignoreDeviceLimit\": true}"
 ```
 
-**Reference:** [Adopt Devices](https://developer.ui.com/network/v10.1.68/adoptdevice)
+**Reference:** [Adopt Devices](https://developer.ui.com/network/v10.6.106/adoptdevice)
 
 ---
 
@@ -4003,7 +4077,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g "https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/network/integration/v1/dpi/categories?offset={offset}&limit={limit}&filter={filter}" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>"
 ```
 
-**Reference:** [List DPI Application Categories](https://developer.ui.com/network/v10.1.68/getdpiapplicationcategories)
+**Reference:** [List DPI Application Categories](https://developer.ui.com/network/v10.6.106/getdpiapplicationcategories)
 
 ---
 
@@ -4019,7 +4093,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 pip install httpx urllib3
 ```
 
-**Reference:** [Quick Start](https://developer.ui.com/network/v10.1.68/quick_start)
+**Reference:** [Quick Start](https://developer.ui.com/network/v10.6.106/quick_start)
 
 ---
 
@@ -4032,7 +4106,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g "https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/protect/integration/v1/meta/info" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>"
 ```
 
-**Reference:** [Get application information](https://developer.ui.com/protect/v6.2.83/get-v1metainfo)
+**Reference:** [Get application information](https://developer.ui.com/protect/v7.3.68/get-v1metainfo)
 
 ---
 
@@ -4045,7 +4119,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g "https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/protect/integration/v1/viewers/{id}" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>"
 ```
 
-**Reference:** [Get viewer details](https://developer.ui.com/protect/v6.2.83/get-v1viewersid)
+**Reference:** [Get viewer details](https://developer.ui.com/protect/v7.3.68/get-v1viewersid)
 
 ---
 
@@ -4058,7 +4132,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g -X PATCH "https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/protect/integration/v1/viewers/{id}" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>" \-H "Content-Type: application/json" \-d "{  \"name\": \"string\",  \"liveview\": \"string\"}"
 ```
 
-**Reference:** [Patch viewer settings](https://developer.ui.com/protect/v6.2.83/patch-v1viewersid)
+**Reference:** [Patch viewer settings](https://developer.ui.com/protect/v7.3.68/patch-v1viewersid)
 
 ---
 
@@ -4071,7 +4145,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g "https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/protect/integration/v1/viewers" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>"
 ```
 
-**Reference:** [Get all viewers](https://developer.ui.com/protect/v6.2.83/get-v1viewers)
+**Reference:** [Get all viewers](https://developer.ui.com/protect/v7.3.68/get-v1viewers)
 
 ---
 
@@ -4084,7 +4158,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g "https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/protect/integration/v1/liveviews/{id}" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>"
 ```
 
-**Reference:** [Get live view details](https://developer.ui.com/protect/v6.2.83/get-v1liveviewsid)
+**Reference:** [Get live view details](https://developer.ui.com/protect/v7.3.68/get-v1liveviewsid)
 
 ---
 
@@ -4097,7 +4171,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g -X PATCH "https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/protect/integration/v1/liveviews/{id}" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>" \-H "Content-Type: application/json" \-d "{  \"id\": \"string\",  \"modelKey\": \"string\",  \"name\": \"string\",  \"isDefault\": true,  \"isGlobal\": true,  \"owner\": \"string\",  \"layout\": 0,  \"slots\": [    {      \"cameras\": [        \"string\"      ],      \"cycleMode\": \"motion\",      \"cycleInterval\": 0    }  ]}"
 ```
 
-**Reference:** [Patch live view configuration](https://developer.ui.com/protect/v6.2.83/patch-v1liveviewsid)
+**Reference:** [Patch live view configuration](https://developer.ui.com/protect/v7.3.68/patch-v1liveviewsid)
 
 ---
 
@@ -4110,7 +4184,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g "https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/protect/integration/v1/liveviews" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>"
 ```
 
-**Reference:** [Get all live views](https://developer.ui.com/protect/v6.2.83/get-v1liveviews)
+**Reference:** [Get all live views](https://developer.ui.com/protect/v7.3.68/get-v1liveviews)
 
 ---
 
@@ -4123,7 +4197,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g "https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/protect/integration/v1/liveviews" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>" \-H "Content-Type: application/json" \-d "{  \"id\": \"string\",  \"modelKey\": \"string\",  \"name\": \"string\",  \"isDefault\": true,  \"isGlobal\": true,  \"owner\": \"string\",  \"layout\": 0,  \"slots\": [    {      \"cameras\": [        \"string\"      ],      \"cycleMode\": \"motion\",      \"cycleInterval\": 0    }  ]}"
 ```
 
-**Reference:** [Create live view](https://developer.ui.com/protect/v6.2.83/post-v1liveviews)
+**Reference:** [Create live view](https://developer.ui.com/protect/v7.3.68/post-v1liveviews)
 
 ---
 
@@ -4136,7 +4210,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g "https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/protect/integration/v1/subscribe/devices" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>"
 ```
 
-**Reference:** [Get update messages about devices](https://developer.ui.com/protect/v6.2.83/get-v1subscribedevices)
+**Reference:** [Get update messages about devices](https://developer.ui.com/protect/v7.3.68/get-v1subscribedevices)
 
 ---
 
@@ -4149,7 +4223,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g "https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/protect/integration/v1/subscribe/events" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>"
 ```
 
-**Reference:** [Get Protect event messages](https://developer.ui.com/protect/v6.2.83/get-v1subscribeevents)
+**Reference:** [Get Protect event messages](https://developer.ui.com/protect/v7.3.68/get-v1subscribeevents)
 
 ---
 
@@ -4162,7 +4236,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g -X POST "https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/protect/integration/v1/cameras/{id}/ptz/patrol/start/{slot}" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>"
 ```
 
-**Reference:** [Start a camera PTZ patrol](https://developer.ui.com/protect/v6.2.83/post-v1camerasidptzpatrolstartslot)
+**Reference:** [Start a camera PTZ patrol](https://developer.ui.com/protect/v7.3.68/post-v1camerasidptzpatrolstartslot)
 
 ---
 
@@ -4175,7 +4249,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g -X POST "https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/protect/integration/v1/cameras/{id}/ptz/patrol/stop" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>"
 ```
 
-**Reference:** [Stop active camera PTZ patrol](https://developer.ui.com/protect/v6.2.83/post-v1camerasidptzpatrolstop)
+**Reference:** [Stop active camera PTZ patrol](https://developer.ui.com/protect/v7.3.68/post-v1camerasidptzpatrolstop)
 
 ---
 
@@ -4188,7 +4262,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g -X POST "https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/protect/integration/v1/cameras/{id}/ptz/goto/{slot}" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>"
 ```
 
-**Reference:** [Move PTZ camera to preset](https://developer.ui.com/protect/v6.2.83/post-v1camerasidptzgotoslot)
+**Reference:** [Move PTZ camera to preset](https://developer.ui.com/protect/v7.3.68/post-v1camerasidptzgotoslot)
 
 ---
 
@@ -4201,7 +4275,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g -X POST "https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/protect/integration/v1/alarm-manager/webhook/{id}" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>"
 ```
 
-**Reference:** [Send a webhook to the alarm manager](https://developer.ui.com/protect/v6.2.83/post-v1alarm-managerwebhookid)
+**Reference:** [Send a webhook to the alarm manager](https://developer.ui.com/protect/v7.3.68/post-v1alarm-managerwebhookid)
 
 ---
 
@@ -4214,7 +4288,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g "https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/protect/integration/v1/lights/{id}" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>"
 ```
 
-**Reference:** [Get light details](https://developer.ui.com/protect/v6.2.83/get-v1lightsid)
+**Reference:** [Get light details](https://developer.ui.com/protect/v7.3.68/get-v1lightsid)
 
 ---
 
@@ -4227,7 +4301,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g -X PATCH "https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/protect/integration/v1/lights/{id}" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>" \-H "Content-Type: application/json" \-d "{  \"name\": \"string\",  \"isLightForceEnabled\": true,  \"lightModeSettings\": {    \"mode\": \"string\",    \"enableAt\": \"string\"  },  \"lightDeviceSettings\": {    \"isIndicatorEnabled\": true,    \"pirDuration\": 0,    \"pirSensitivity\": 0,    \"ledLevel\": 0  }}"
 ```
 
-**Reference:** [Patch light settings](https://developer.ui.com/protect/v6.2.83/patch-v1lightsid)
+**Reference:** [Patch light settings](https://developer.ui.com/protect/v7.3.68/patch-v1lightsid)
 
 ---
 
@@ -4240,7 +4314,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g "https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/protect/integration/v1/lights" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>"
 ```
 
-**Reference:** [Get all lights](https://developer.ui.com/protect/v6.2.83/get-v1lights)
+**Reference:** [Get all lights](https://developer.ui.com/protect/v7.3.68/get-v1lights)
 
 ---
 
@@ -4253,7 +4327,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g "https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/protect/integration/v1/cameras/{id}" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>"
 ```
 
-**Reference:** [Get camera details](https://developer.ui.com/protect/v6.2.83/get-v1camerasid)
+**Reference:** [Get camera details](https://developer.ui.com/protect/v7.3.68/get-v1camerasid)
 
 ---
 
@@ -4266,7 +4340,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g -X PATCH "https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/protect/integration/v1/cameras/{id}" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>" \-H "Content-Type: application/json" \-d "{  \"name\": \"string\",  \"osdSettings\": {    \"isNameEnabled\": true,    \"isDateEnabled\": true,    \"isLogoEnabled\": true,    \"isDebugEnabled\": true,    \"overlayLocation\": \"topLeft\"  },  \"ledSettings\": {    \"isEnabled\": true,    \"welcomeLed\": true,    \"floodLed\": true  },  \"lcdMessage\": {    \"type\": \"string\"  },  \"videoMode\": \"default\",  \"smartDetectSettings\": {    \"objectTypes\": [      \"person\"    ],    \"audioTypes\": [      \"alrmSmoke\"    ]  }}"
 ```
 
-**Reference:** [Patch camera settings](https://developer.ui.com/protect/v6.2.83/patch-v1camerasid)
+**Reference:** [Patch camera settings](https://developer.ui.com/protect/v7.3.68/patch-v1camerasid)
 
 ---
 
@@ -4279,7 +4353,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g "https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/protect/integration/v1/cameras" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>"
 ```
 
-**Reference:** [Get all cameras](https://developer.ui.com/protect/v6.2.83/get-v1cameras)
+**Reference:** [Get all cameras](https://developer.ui.com/protect/v7.3.68/get-v1cameras)
 
 ---
 
@@ -4292,7 +4366,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g "https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/protect/integration/v1/cameras/{id}/rtsps-stream" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>" \-H "Content-Type: application/json" \-d "{  \"qualities\": [    \"high\"  ]}"
 ```
 
-**Reference:** [Create RTSPS streams for camera](https://developer.ui.com/protect/v6.2.83/post-v1camerasidrtsps-stream)
+**Reference:** [Create RTSPS streams for camera](https://developer.ui.com/protect/v7.3.68/post-v1camerasidrtsps-stream)
 
 ---
 
@@ -4305,7 +4379,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g -X DELETE "https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/protect/integration/v1/cameras/{id}/rtsps-stream?qualities={qualities}" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>"
 ```
 
-**Reference:** [Delete camera RTSPS stream](https://developer.ui.com/protect/v6.2.83/delete-v1camerasidrtsps-stream)
+**Reference:** [Delete camera RTSPS stream](https://developer.ui.com/protect/v7.3.68/delete-v1camerasidrtsps-stream)
 
 ---
 
@@ -4318,7 +4392,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g "https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/protect/integration/v1/cameras/{id}/rtsps-stream" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>"
 ```
 
-**Reference:** [Get RTSPS streams for camera](https://developer.ui.com/protect/v6.2.83/get-v1camerasidrtsps-stream)
+**Reference:** [Get RTSPS streams for camera](https://developer.ui.com/protect/v7.3.68/get-v1camerasidrtsps-stream)
 
 ---
 
@@ -4331,7 +4405,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g "https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/protect/integration/v1/cameras/{id}/snapshot?highQuality={highQuality}" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>"
 ```
 
-**Reference:** [Get camera snapshot](https://developer.ui.com/protect/v6.2.83/get-v1camerasidsnapshot)
+**Reference:** [Get camera snapshot](https://developer.ui.com/protect/v7.3.68/get-v1camerasidsnapshot)
 
 ---
 
@@ -4344,7 +4418,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g -X POST "https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/protect/integration/v1/cameras/{id}/disable-mic-permanently" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>"
 ```
 
-**Reference:** [Permanently disable camera microphone](https://developer.ui.com/protect/v6.2.83/post-v1camerasiddisable-mic-permanently)
+**Reference:** [Permanently disable camera microphone](https://developer.ui.com/protect/v7.3.68/post-v1camerasiddisable-mic-permanently)
 
 ---
 
@@ -4357,7 +4431,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g -X POST "https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/protect/integration/v1/cameras/{id}/talkback-session" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>"
 ```
 
-**Reference:** [Create talkback session for camera](https://developer.ui.com/protect/v6.2.83/post-v1camerasidtalkback-session)
+**Reference:** [Create talkback session for camera](https://developer.ui.com/protect/v7.3.68/post-v1camerasidtalkback-session)
 
 ---
 
@@ -4370,7 +4444,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g "https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/protect/integration/v1/sensors/{id}" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>"
 ```
 
-**Reference:** [Get sensor details](https://developer.ui.com/protect/v6.2.83/get-v1sensorsid)
+**Reference:** [Get sensor details](https://developer.ui.com/protect/v7.3.68/get-v1sensorsid)
 
 ---
 
@@ -4383,7 +4457,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g -X PATCH "https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/protect/integration/v1/sensors/{id}" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>" \-H "Content-Type: application/json" \-d "{  \"name\": \"string\",  \"lightSettings\": {    \"isEnabled\": true,    \"margin\": 0  },  \"humiditySettings\": {    \"isEnabled\": true,    \"margin\": 0  },  \"temperatureSettings\": {    \"isEnabled\": true,    \"margin\": 0  },  \"motionSettings\": {    \"isEnabled\": true,    \"sensitivity\": 0  },  \"alarmSettings\": {    \"isEnabled\": true  }}"
 ```
 
-**Reference:** [Patch sensor settings](https://developer.ui.com/protect/v6.2.83/patch-v1sensorsid)
+**Reference:** [Patch sensor settings](https://developer.ui.com/protect/v7.3.68/patch-v1sensorsid)
 
 ---
 
@@ -4396,7 +4470,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g "https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/protect/integration/v1/sensors" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>"
 ```
 
-**Reference:** [Get all sensors](https://developer.ui.com/protect/v6.2.83/get-v1sensors)
+**Reference:** [Get all sensors](https://developer.ui.com/protect/v7.3.68/get-v1sensors)
 
 ---
 
@@ -4409,7 +4483,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g "https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/protect/integration/v1/nvrs" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>"
 ```
 
-**Reference:** [Get NVR details](https://developer.ui.com/protect/v6.2.83/get-v1nvrs)
+**Reference:** [Get NVR details](https://developer.ui.com/protect/v7.3.68/get-v1nvrs)
 
 ---
 
@@ -4422,7 +4496,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g -X POST "https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/protect/integration/v1/files/{fileType}" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>"
 ```
 
-**Reference:** [Upload device asset file](https://developer.ui.com/protect/v6.2.83/post-v1filesfiletype)
+**Reference:** [Upload device asset file](https://developer.ui.com/protect/v7.3.68/post-v1filesfiletype)
 
 ---
 
@@ -4435,7 +4509,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g "https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/protect/integration/v1/files/{fileType}" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>"
 ```
 
-**Reference:** [Get device asset files](https://developer.ui.com/protect/v6.2.83/get-v1filesfiletype)
+**Reference:** [Get device asset files](https://developer.ui.com/protect/v7.3.68/get-v1filesfiletype)
 
 ---
 
@@ -4448,7 +4522,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g "https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/protect/integration/v1/chimes/{id}" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>"
 ```
 
-**Reference:** [Get chime details](https://developer.ui.com/protect/v6.2.83/get-v1chimesid)
+**Reference:** [Get chime details](https://developer.ui.com/protect/v7.3.68/get-v1chimesid)
 
 ---
 
@@ -4461,7 +4535,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g -X PATCH "https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/protect/integration/v1/chimes/{id}" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>" \-H "Content-Type: application/json" \-d "{  \"name\": \"string\",  \"cameraIds\": [    \"string\"  ],  \"ringSettings\": [    {      \"cameraId\": \"string\",      \"repeatTimes\": 0,      \"ringtoneId\": \"string\",      \"volume\": 0    }  ]}"
 ```
 
-**Reference:** [Patch chime settings](https://developer.ui.com/protect/v6.2.83/patch-v1chimesid)
+**Reference:** [Patch chime settings](https://developer.ui.com/protect/v7.3.68/patch-v1chimesid)
 
 ---
 
@@ -4474,7 +4548,7 @@ Endpoints combined into Ansible Modules for customized workflows.
 curl -L -g "https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/protect/integration/v1/chimes" \-H "Accept: application/json" \-H "X-API-Key: <X-API-Key>"
 ```
 
-**Reference:** [Get all chimes](https://developer.ui.com/protect/v6.2.83/get-v1chimes)
+**Reference:** [Get all chimes](https://developer.ui.com/protect/v7.3.68/get-v1chimes)
 
 ---
 
@@ -4490,6 +4564,154 @@ Endpoints combined into Ansible Modules for customized workflows.
 pip install httpx urllib3
 ```
 
-**Reference:** [Quick Start](https://developer.ui.com/protect/v6.2.83/quick_start)
+**Reference:** [Quick Start](https://developer.ui.com/protect/v7.3.68/quick_start)
 
 ---
+
+### Protect v7.3.68 — implemented (Phase 5a, 2026-09-27)
+
+> Verified against the canonical spec snapshot `scripts/protect-api-spec-v7.3.68.json` (audit 2026-09-26). These 39 operations shipped in Protect v7 and are now implemented as MCP tools across 10 modules (sirens, alarm/arm-profiles, speakers, fobs, relays, bridges, link stations, alarm hubs, users, POS). **Mock-tested only — verify against live Protect hardware before relying on write paths** (same caveat as the F1–F3 Integration API findings: mocked tests assert the code's assumptions, not controller behavior). All writes require `confirm=True` and support `dry_run`.
+
+**Arm profiles / alarm control (7)**
+- `GET /v1/arm-profiles` — list arm profiles
+- `POST /v1/arm-profiles` — create arm profile
+- `PATCH /v1/arm-profiles/{id}` — update arm profile
+- `DELETE /v1/arm-profiles/{id}` — delete arm profile
+- `PATCH /v1/arm-profiles/settings` — set current arm profile
+- `POST /v1/arm-profiles/enable` — enable alarm
+- `POST /v1/arm-profiles/disable` — disable alarm
+
+**Sirens (6)**
+- `GET /v1/sirens`, `GET /v1/sirens/{id}` — list / details
+- `PATCH /v1/sirens/{id}` — update settings
+- `POST /v1/sirens/{id}/play`, `POST /v1/sirens/{id}/stop` — control
+- `POST /v1/sirens/{id}/test-sound`
+
+**Speakers (4)**
+- `GET /v1/speakers`, `GET /v1/speakers/{id}`, `PATCH /v1/speakers/{id}`
+- `POST /v1/speakers/{id}/test-sound`
+
+**Fobs (3)** — `GET /v1/fobs`, `GET /v1/fobs/{id}`, `PATCH /v1/fobs/{id}`
+
+**Relays (4)**
+- `GET /v1/relays`, `GET /v1/relays/{id}`, `PATCH /v1/relays/{id}`
+- `POST /v1/relays/{id}/outputs/{outputId}/activate`
+
+**Bridges (3)** — `GET /v1/bridges`, `GET /v1/bridges/{id}`, `PATCH /v1/bridges/{id}`
+
+**Link stations (3)** — `GET /v1/link-stations`, `GET /v1/link-stations/{id}`, `PATCH /v1/link-stations/{id}`
+
+**Alarm hubs (4)**
+- `GET /v1/alarm-hubs`, `GET /v1/alarm-hubs/{id}`, `PATCH /v1/alarm-hubs/{id}`
+- `POST /v1/alarm-hubs/{id}/outputs/{outputId}/trigger`
+
+**Users (4)**
+- `GET /v1/users`, `GET /v1/users/{id}` — Protect users
+- `GET /v1/ulp-users`, `GET /v1/ulp-users/{id}` — UniFi Identity users
+
+**Point of sale (1)**
+- `POST /v1/pos/cameras/{id}/transactions` — ingest POS transaction
+
+All proxy through the Cloud Connector under `/v1/connector/consoles/{consoleId}/proxy/protect/integration`. Write operations (arm profile CRUD, alarm enable/disable, siren/speaker/relay/alarm-hub triggers and patches, POS ingestion) ship behind `UNIFI_READ_ONLY` (mutating tools are not registered in read-only mode), `confirm=True`, `dry_run` preview, and are covered by mocked unit tests. Tool names map as: `list_protect_arm_profiles` / `get_protect_arm_profile` / `create_protect_arm_profile` / `update_protect_arm_profile` / `delete_protect_arm_profile` / `set_current_protect_arm_profile` / `enable_protect_alarm` / `disable_protect_alarm`, `list_protect_sirens` / `get_protect_siren` / `update_protect_siren` / `play_protect_siren` / `stop_protect_siren` / `test_protect_siren_sound`, `list_protect_speakers` / `get_protect_speaker` / `update_protect_speaker` / `test_protect_speaker_sound`, `list_protect_fobs` / `get_protect_fob` / `update_protect_fob`, `list_protect_relays` / `get_protect_relay` / `update_protect_relay` / `activate_protect_relay_output`, `list_protect_bridges` / `get_protect_bridge` / `update_protect_bridge`, `list_protect_link_stations` / `get_protect_link_station` / `update_protect_link_station`, `list_protect_alarm_hubs` / `get_protect_alarm_hub` / `update_protect_alarm_hub` / `trigger_protect_alarm_hub_output`, `list_protect_users` / `get_protect_user`, `list_protect_ulp_users` / `get_protect_ulp_user`, and `ingest_pos_transaction`.
+
+### Phase 6 — Mobility, InnerSpace, Carrier Fabric (implemented 2026-09-27)
+
+> Verified against the canonical spec snapshots `scripts/mobility-api-spec-v1.0.0.json`,
+> `scripts/innerspace-api-spec-v1.3.23.json`, and `scripts/carrier-fabric-api-spec-v1.0.0.json`.
+> All 25 operations implemented. **Mock-tested only — verify against live Ubiquiti cloud
+> access (Mobility/Carrier require a UniFi API key with cloud scope; InnerSpace requires a
+> console with the InnerSpace integration).**
+
+**Mobility v1.0.0 (8)** — cloud API on `api.ui.com/v1/mobility`, same API-key transport as
+Site Manager (tools reuse `SiteManagerClient`; require `UNIFI_SITE_MANAGER_ENABLED=true`):
+
+- `GET /v1/mobility/workspaces` → `list_mobility_workspaces`
+- `GET /v1/mobility/workspaces/{id}/admins` → `list_mobility_workspace_admins`
+- `GET /v1/mobility/workspaces/{id}/devices` (limit 1–200, offset) → `list_mobility_devices`
+- `GET /v1/mobility/workspaces/{id}/devices/{id}` → `get_mobility_device`
+- `PUT  /v1/mobility/workspaces/{id}/devices/{id}` (name 1–32) → `update_mobility_device`
+- `GET /v1/mobility/workspaces/{id}/devices/{id}/clients` → `list_mobility_device_clients`
+- `PUT  /v1/mobility/workspaces/{id}/devices/{id}/network` (snake_case DHCP body:
+  `host_address`, `dhcp_mode` dhcp|none, `dhcp_range_start/stop`, `dhcp_lease_time`)
+  → `update_mobility_device_network`
+- `PUT  /v1/mobility/workspaces/{id}/devices/{id}/wireless` (`ssid`, `password` required)
+  → `update_mobility_device_wireless`
+
+**InnerSpace v1.3.23 (6, read-only)** — Cloud Connector proxy
+(`/v1/connector/consoles/{consoleId}/proxy/innerspace/integration/...`), `console_id`
+parameter per tool (from `list_hosts`), no writes:
+
+- `GET v1/access_points` → `list_innerspace_access_points`
+- `GET v1/floor_plans` → `list_innerspace_floor_plans`
+- `GET v1/inventory` → `list_innerspace_inventory`
+- `GET v1/project` → `get_innerspace_project`
+- `GET v1/switches` (optional `siteId` query) → `list_innerspace_switches`
+- `GET v1/assets/{planId}/{filename}` → `download_innerspace_asset`
+
+**Carrier Fabric v1.0.0 (11)** — cloud API on `api.ui.com/v1/carrier`, highest blast radius
+(subscriber lifecycle); all writes confirm-gated with dry-run:
+
+- `GET /v1/carrier/service-plans` → `list_carrier_service_plans`
+- `GET /v1/carrier/service-plans/{id}` → `get_carrier_service_plan`
+- `GET /v1/carrier/subscribers` (limit/offset/`planId`/`suspended`) → `list_carrier_subscribers`
+- `POST /v1/carrier/subscribers` (`subscriberNumber` required 1–32; optional camelCase
+  `name`, `email`, `notes`, `serviceAddress`, `planId`, `hostId`, `metadata`)
+  → `create_carrier_subscriber`
+- `GET /v1/carrier/subscribers/{id}` → `get_carrier_subscriber`
+- `PATCH /v1/carrier/subscribers/{id}` (only provided fields; spec semantics: absent =
+  unchanged, explicit null = clears — this tool only sends provided fields)
+  → `update_carrier_subscriber`
+- `PUT /v1/carrier/subscribers/{id}/host` (`hostId`) → `attach_carrier_subscriber_host`
+- `DELETE /v1/carrier/subscribers/{id}/host` → `detach_carrier_subscriber_host`
+- `PUT /v1/carrier/subscribers/{id}/plan` (`planId`) → `assign_carrier_subscriber_plan`
+- `POST /v1/carrier/subscribers/{id}/resume` → `resume_carrier_subscriber`
+- `POST /v1/carrier/subscribers/{id}/suspend` (optional `reason`) → `suspend_carrier_subscriber`
+
+New tool exposure profiles `mobility`, `innerspace`, `carrier` (via `UNIFI_PROFILE`).
+
+## Gateway-wide mDNS proxy setting (read-only derived view)
+
+Live read-only probes confirmed GET at `/proxy/network/api/s/{site}/rest/setting/mdns`.
+It returns `{meta:{rc:"ok"}, data:[{_id,key:"mdns",site_id,mode,
+predefined_services,custom_services,enabled_for_network_ids,enabled_for}]}`.
+This setting endpoint is a derived, read-only view; `mdns_enabled` on each
+`rest/networkconf` record is the stored per-network flag. The custom view is
+`mode="all"`, `enabled_for="some"`, with internal network `_id` values in
+`enabled_for_network_ids`. The read tool returns both the raw setting and
+per-network summaries, including records without a boolean `mdns_enabled` flag.
+
+Writes to the setting record, setting collection, and networkconf records were
+accepted but ignored. `/v2/api/site/{site}/settings/mdns` returned 404. The UI's
+write request is unknown and was not captured; no mDNS write operation is
+supported. The separate `mdnsProxyConfiguration` field in WiFi Broadcast
+applies to an individual broadcast and does not describe this gateway-wide
+setting.
+
+## Client fixed-AP lock
+
+On Network 11.1.61, the legacy `rest/user` client record contains
+`fixed_ap_enabled` and `fixed_ap_mac`, updated with PUT to
+`rest/user/{_id}`. Clearing sends `fixed_ap_enabled=false` and includes the
+saved MAC in the request, but the controller may blank that MAC on read-back;
+clear verification checks only the disabled flag. Set verifies both fixed-AP
+fields. Set and clear preserve only the explicitly configured user fields
+present before the write: `name`, `note`, `noted`, `usergroup_id`,
+`use_fixedip`, `fixed_ip`, `network_id`, `local_dns_record`,
+`local_dns_record_enabled`, `blocked`, `virtual_network_override_enabled`,
+and `virtual_network_override_id`. Runtime fields such as
+`disconnect_timestamp` may change and are ignored. AP selection reuses the shared resolver over one
+`stat/device` read; `stat/sta` supplies the currently associated `ap_mac`
+separately from the saved lock. Devices listed in the default All APs group,
+including a gateway with a built-in radio, resolve as access points. The AP
+state labels follow the aiounifi `DeviceState` mapping: 0 disconnected, 1
+connected, 2 pending, 4 upgrading, 5 provisioning, 6 heartbeat missed, and 7
+adopting. States 1 (connected) and 5 (provisioning) were confirmed live; the
+other labels follow the aiounifi enum and remain unconfirmed. When an applied
+lock targets an AP in provisioning state, the tool polls `stat/device` every 2.5 seconds until
+connected (up to about 60 seconds); dry runs do not wait. MCP clients should
+set a suitable tool timeout. If the AP remains in a transitional state, the
+tool refuses the lock and suggests retrying. An `allow_offline_ap=True` flag
+does not override a still-provisioning AP; it waits and then refuses if the AP
+remains busy. Disconnected or other non-connected states require explicit
+`allow_offline_ap=True`. A locked client cannot roam and loses WiFi if the
+selected AP is offline.

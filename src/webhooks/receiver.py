@@ -3,8 +3,14 @@
 This module provides a webhook receiver that listens for UniFi events
 and processes them asynchronously. It includes signature verification,
 event validation, and rate limiting.
+
+The route is a plain Starlette endpoint, so it mounts on any app with
+``add_route`` (Starlette, FastAPI, or the Starlette app behind FastMCP's HTTP
+transport). It fails closed: without ``WEBHOOK_SECRET`` every request is
+refused, and every request must carry a valid ``X-UniFi-Signature``.
 """
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -12,11 +18,18 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 
-from fastapi import FastAPI, Header, HTTPException, Request, status
-from pydantic import BaseModel, Field, validator
+from pydantic import BaseModel, Field, SecretStr, ValidationError, field_validator
+from starlette.requests import Request
+from starlette.responses import JSONResponse
 
 from ..config import Settings
 from ..utils import get_logger
+
+#: Most webhook publishes allowed to be in flight at once. Reached only when
+#: Redis stops answering; further events are dropped from the fan-out with a
+#: warning rather than queueing without bound. Local handlers still run and the
+#: HTTP response is unaffected.
+MAX_PENDING_PUBLISHES = 1000
 
 
 class WebhookEvent(BaseModel):
@@ -28,7 +41,8 @@ class WebhookEvent(BaseModel):
     data: dict[str, Any] = Field(..., description="Event data")
     event_id: str | None = Field(None, description="Unique event identifier")
 
-    @validator("event_type")
+    @field_validator("event_type")
+    @classmethod
     def validate_event_type(cls, v: str) -> str:
         """Validate event type format."""
         if not v or "." not in v:
@@ -42,15 +56,17 @@ class WebhookReceiver:
     def __init__(
         self,
         settings: Settings,
-        app: FastAPI | None = None,
+        app: Any | None = None,
         path: str = "/webhooks/unifi",
+        event_bus: Any | None = None,
     ):
         """Initialize webhook receiver.
 
         Args:
             settings: Application settings
-            app: Optional FastAPI app instance
+            app: Optional app to mount the route on (anything with ``add_route``)
             path: Webhook endpoint path
+            event_bus: Optional Redis pub/sub bus for fanning events to other replicas
         """
         self.settings = settings
         self.path = path
@@ -58,97 +74,98 @@ class WebhookReceiver:
         self.handlers: dict[str, list[Callable]] = {}
         self._event_cache: dict[str, datetime] = {}
         self._rate_limit_cache: dict[str, list[datetime]] = {}
+        self.event_bus = event_bus
+        # Publishes run off the HTTP acknowledgement path: a Redis that accepts
+        # connections but stops answering would otherwise add the pool's socket
+        # timeout to every webhook response. Tasks are tracked so they can be
+        # drained on shutdown and so a stalled Redis cannot accumulate without
+        # bound while events keep arriving.
+        self._publish_tasks: set[asyncio.Task[None]] = set()
 
-        # Get webhook secret from settings
-        self.webhook_secret = getattr(settings, "webhook_secret", None)
+        secret = getattr(settings, "webhook_secret", None)
+        if isinstance(secret, SecretStr):
+            secret = secret.get_secret_value()
+        self.webhook_secret: str | None = secret or None
         if not self.webhook_secret:
             self.logger.warning(
-                "WEBHOOK_SECRET not configured. Signature verification disabled. "
-                "Set WEBHOOK_SECRET environment variable for production use."
+                "WEBHOOK_SECRET not configured: the webhook receiver will refuse every "
+                "request. Set WEBHOOK_SECRET to accept signed UniFi webhooks."
             )
 
-        if app:
+        if app is not None:
             self.register_routes(app)
 
-    def register_routes(self, app: FastAPI) -> None:
-        """Register webhook routes with FastAPI app.
+    def register_routes(self, app: Any) -> None:
+        """Mount the webhook endpoint (POST only) on an app.
 
         Args:
-            app: FastAPI application instance
+            app: A Starlette-compatible application exposing ``add_route``
         """
-
-        @app.post(self.path)
-        async def receive_webhook(
-            request: Request,
-            x_unifi_signature: str | None = Header(None),
-        ) -> dict[str, Any]:
-            """Receive and process UniFi webhook."""
-            try:
-                # Get request body
-                body = await request.body()
-                body_str = body.decode("utf-8")
-
-                # Verify signature if secret is configured
-                if self.webhook_secret and x_unifi_signature:
-                    if not self._verify_signature(body_str, x_unifi_signature):
-                        self.logger.warning("Invalid webhook signature")
-                        raise HTTPException(
-                            status_code=status.HTTP_401_UNAUTHORIZED,
-                            detail="Invalid signature",
-                        )
-                elif self.webhook_secret and not x_unifi_signature:
-                    self.logger.warning("Missing webhook signature")
-                    raise HTTPException(
-                        status_code=status.HTTP_401_UNAUTHORIZED,
-                        detail="Missing signature",
-                    )
-
-                # Parse event
-                event_data = json.loads(body_str)
-                event = WebhookEvent(**event_data)
-
-                # Check for duplicate events
-                if self._is_duplicate(event):
-                    self.logger.debug(f"Ignoring duplicate event: {event.event_id}")
-                    return {"status": "duplicate", "event_id": event.event_id}
-
-                # Rate limiting check
-                if not self._check_rate_limit(event.site_id):
-                    self.logger.warning(f"Rate limit exceeded for site: {event.site_id}")
-                    raise HTTPException(
-                        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                        detail="Rate limit exceeded",
-                    )
-
-                # Process event
-                await self._process_event(event)
-
-                return {
-                    "status": "success",
-                    "event_id": event.event_id,
-                    "event_type": event.event_type,
-                }
-
-            except json.JSONDecodeError as e:
-                self.logger.error(f"Invalid JSON in webhook payload: {e}")
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Invalid JSON payload",
-                ) from e
-            except ValueError as e:
-                self.logger.error(f"Invalid webhook event: {e}")
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=str(e),
-                ) from e
-            except Exception as e:
-                self.logger.error(f"Error processing webhook: {e}")
-                raise HTTPException(
-                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    detail="Internal server error",
-                ) from e
-
+        app.add_route(self.path, self.handle_request, methods=["POST"])
         self.logger.info(f"Webhook receiver registered at {self.path}")
+
+    async def handle_request(self, request: Request) -> JSONResponse:
+        """Starlette endpoint: verify, parse and dispatch one webhook delivery."""
+        body = await request.body()
+        status_code, payload = await self.receive(body, request.headers.get("x-unifi-signature"))
+        return JSONResponse(payload, status_code=status_code)
+
+    async def receive(self, body: bytes, signature: str | None) -> tuple[int, dict[str, Any]]:
+        """Verify and process a raw webhook delivery.
+
+        Args:
+            body: Raw request body
+            signature: Value of the ``X-UniFi-Signature`` header, if any
+
+        Returns:
+            HTTP status code and JSON response body
+        """
+        if not self.webhook_secret:
+            return 503, {"detail": "Webhook receiver is not configured"}
+        if not signature:
+            self.logger.warning("Missing webhook signature")
+            return 401, {"detail": "Missing signature"}
+        try:
+            body_str = body.decode("utf-8")
+        except UnicodeDecodeError:
+            return 400, {"detail": "Webhook payload must be UTF-8"}
+        if not self._verify_signature(body_str, signature):
+            self.logger.warning("Invalid webhook signature")
+            return 401, {"detail": "Invalid signature"}
+
+        try:
+            event_data = json.loads(body_str)
+        except json.JSONDecodeError as e:
+            self.logger.error(f"Invalid JSON in webhook payload: {e}")
+            return 400, {"detail": "Invalid JSON payload"}
+        if not isinstance(event_data, dict):
+            return 400, {"detail": "Webhook payload must be a JSON object"}
+        try:
+            event = WebhookEvent(**event_data)
+        except ValidationError as e:
+            fields = ", ".join(".".join(str(p) for p in err["loc"]) for err in e.errors())
+            self.logger.error(f"Invalid webhook event: {fields}")
+            return 400, {"detail": f"Invalid webhook event: {fields}"}
+
+        if self._is_duplicate(event):
+            self.logger.debug(f"Ignoring duplicate event: {event.event_id}")
+            return 200, {"status": "duplicate", "event_id": event.event_id}
+
+        if not self._check_rate_limit(event.site_id):
+            self.logger.warning(f"Rate limit exceeded for site: {event.site_id}")
+            return 429, {"detail": "Rate limit exceeded"}
+
+        try:
+            await self._process_event(event)
+        except Exception as e:
+            self.logger.error(f"Error processing webhook: {e}")
+            return 500, {"detail": "Internal server error"}
+
+        return 200, {
+            "status": "success",
+            "event_id": event.event_id,
+            "event_type": event.event_type,
+        }
 
     def register_handler(self, event_type: str, handler: Callable) -> None:
         """Register an event handler.
@@ -196,9 +213,9 @@ class WebhookReceiver:
 
         if not all_handlers:
             self.logger.debug(f"No handlers registered for event type: {event.event_type}")
-            return
 
         # Execute handlers
+        handler_errors: list[str] = []
         for handler in all_handlers:
             try:
                 await handler(event)
@@ -207,6 +224,80 @@ class WebhookReceiver:
                     f"Error in handler for {event.event_type}: {e}",
                     exc_info=True,
                 )
+                handler_errors.append(str(e))
+
+        # Fan the event out to other replicas/workers over Redis when configured.
+        # The publish is dispatched as a background task rather than awaited: a
+        # Redis that accepts connections but stops answering would otherwise add
+        # the connection pool's socket timeout to this webhook's HTTP response,
+        # and a caller with a shorter delivery timeout would retry an event whose
+        # local handlers already ran. Publishing is attempted regardless of
+        # handler success so observers on other processes still see the event.
+        if self.event_bus is not None:
+            self._dispatch_publish(event)
+
+    def _dispatch_publish(self, event: WebhookEvent) -> None:
+        """Schedule the Redis fan-out for ``event`` without blocking the response.
+
+        Args:
+            event: The validated event to publish
+        """
+        if len(self._publish_tasks) >= MAX_PENDING_PUBLISHES:
+            self.logger.warning(
+                "Dropping webhook event %s from the Redis fan-out: %d publishes are "
+                "already in flight, which means Redis is not answering. Local handlers "
+                "still ran.",
+                event.event_id,
+                len(self._publish_tasks),
+            )
+            return
+
+        task = asyncio.create_task(self._publish_event(event))
+        self._publish_tasks.add(task)
+        task.add_done_callback(self._publish_tasks.discard)
+
+    async def _publish_event(self, event: WebhookEvent) -> None:
+        """Publish one event to the bus, logging rather than raising on failure.
+
+        Args:
+            event: The validated event to publish
+        """
+        if self.event_bus is None:  # pragma: no cover - guarded by the caller
+            return
+        try:
+            await self.event_bus.publish(
+                event_type=event.event_type,
+                site_id=event.site_id,
+                event_id=event.event_id,
+                timestamp=event.timestamp.isoformat(),
+                data=event.data,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            self.logger.warning(f"Could not publish webhook event to bus: {e}")
+
+    async def aclose(self, timeout: float = 5.0) -> None:
+        """Drain outstanding publishes, then cancel whatever has not finished.
+
+        Call this on shutdown so an event accepted over HTTP is not lost to a
+        process exit while its publish is still in flight.
+
+        Args:
+            timeout: Seconds to wait for in-flight publishes before cancelling
+        """
+        pending = set(self._publish_tasks)
+        if not pending:
+            return
+        _done, unfinished = await asyncio.wait(pending, timeout=timeout)
+        for task in unfinished:
+            task.cancel()
+        if unfinished:
+            self.logger.warning(
+                "Cancelled %d webhook publish(es) that had not reached Redis at shutdown",
+                len(unfinished),
+            )
+        await asyncio.gather(*unfinished, return_exceptions=True)
 
     def _verify_signature(self, payload: str, signature: str) -> bool:
         """Verify webhook signature.
