@@ -88,7 +88,7 @@ run: ## Start the MCP server (reads configuration from .env)
 
 .PHONY: inspect
 inspect: ## Open the server in the MCP Inspector (needs Node.js)
-	npx @modelcontextprotocol/inspector $(UV) run --frozen unifi-mcp-server
+	npx @modelcontextprotocol/inspector@2.20.0 $(UV) run --frozen unifi-mcp-server
 
 ##@ Docker
 

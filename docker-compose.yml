@@ -114,7 +114,7 @@ services:
 
   # MCP Toolbox - Analytics and Monitoring Dashboard
   mcp-toolbox:
-    image: us-central1-docker.pkg.dev/database-toolbox/toolbox/toolbox:${TOOLBOX_VERSION:-0.14.0}
+    image: us-central1-docker.pkg.dev/database-toolbox/toolbox/toolbox:0.14.0@sha256:be5193d6cc4e229899d5ac89708d63a202bbb9c168e1cc0f3757ae73093b2992
     container_name: mcp-toolbox
     restart: unless-stopped
     ports:
@@ -141,7 +141,7 @@ services:
 
   # Redis Cache (Optional but recommended)
   redis:
-    image: redis:7-alpine
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     container_name: unifi-mcp-redis
     restart: unless-stopped
     command: >

@@ -23,14 +23,13 @@ if [ -z "$UNIFI_API_KEY" ]; then
   exit 1
 fi
 
-# Prefer uvx when available (no install required); fall back to the installed CLI.
-if command -v uvx >/dev/null 2>&1; then
-  exec uvx unifi-mcp-server cli "$@"
+# Prefer uv, which runs this checkout from its lock; fall back to the installed CLI.
+if command -v uv >/dev/null 2>&1; then
+  exec uv run --project "$(dirname "$0")/.." --frozen unifi-mcp-server cli "$@"
 elif command -v unifi-mcp-server >/dev/null 2>&1; then
   exec unifi-mcp-server cli "$@"
 else
   echo "Error: unifi-mcp-server is not installed." >&2
   echo "  pip install unifi-mcp-server" >&2
-  echo "  # or: uvx unifi-mcp-server" >&2
   exit 1
 fi

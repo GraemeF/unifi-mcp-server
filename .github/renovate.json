@@ -1,6 +1,9 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["config:recommended"],
+  "extends": [
+    "config:recommended",
+    ":enablePreCommit"
+  ],
   "forkProcessing": "enabled",
   "dependencyDashboard": false,
   "minimumReleaseAge": "3 days",
@@ -9,5 +12,48 @@
     "description": "A lock refresh carries no release timestamp, so Renovate's own minimum release age would hold it for ever. exclude-newer in pyproject.toml holds uv.lock to the same wait.",
     "enabled": true,
     "minimumReleaseAge": null
-  }
+  },
+  "packageRules": [
+    {
+      "description": "This registry gives no release timestamps, so Renovate would hold every update to the image for ever.",
+      "matchPackageNames": ["us-central1-docker.pkg.dev/database-toolbox/toolbox/toolbox"],
+      "minimumReleaseAgeBehaviour": "timestamp-optional"
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "No built-in manager reads a GitHub release asset that a workflow downloads and checks against its checksum.",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/[^/]+\\.yml$/"
+      ],
+      "matchStrings": [
+        "https://github\\.com/(?<depName>[^/\\s]+/[^/\\s]+)/releases/download/(?<currentValue>[^/\\s]+)/\\S+ -o \\S+\\s+echo \"(?<currentDigest>[a-f0-9]{64}) "
+      ],
+      "datasourceTemplate": "github-release-attachments"
+    },
+    {
+      "customType": "regex",
+      "description": "No built-in manager reads an image named in an Ansible role's defaults or in a shell script.",
+      "managerFilePatterns": [
+        "/^deploy/ansible/roles/[^/]+/defaults/main\\.yml$/",
+        "/^scripts/[^/]+\\.sh$/"
+      ],
+      "matchStrings": [
+        "image: (?<depName>[^\\s:@]+):(?<currentValue>[^\\s:@]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "No built-in manager reads a package that a Makefile runs through npx.",
+      "managerFilePatterns": [
+        "/^Makefile$/"
+      ],
+      "matchStrings": [
+        "npx (?<depName>@[^\\s@]+)@(?<currentValue>[^\\s@]+)"
+      ],
+      "datasourceTemplate": "npm"
+    }
+  ]
 }
