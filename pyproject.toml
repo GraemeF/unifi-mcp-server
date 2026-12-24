@@ -278,3 +278,7 @@ dev = [
 ]
 
 # UV Package Manager Configuration
+[tool.uv]
+# No version in uv.lock is less than 3 days old, so a compromised release is
+# usually pulled before it can land here.
+exclude-newer = "3 days"

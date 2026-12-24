@@ -1,0 +1,13 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "forkProcessing": "enabled",
+  "dependencyDashboard": false,
+  "minimumReleaseAge": "3 days",
+  "internalChecksFilter": "strict",
+  "lockFileMaintenance": {
+    "description": "A lock refresh carries no release timestamp, so Renovate's own minimum release age would hold it for ever. exclude-newer in pyproject.toml holds uv.lock to the same wait.",
+    "enabled": true,
+    "minimumReleaseAge": null
+  }
+}
