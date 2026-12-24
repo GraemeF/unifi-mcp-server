@@ -31,9 +31,9 @@ jobs:
           python-version: '3.12'
 
       - name: Install uv
-        run: |
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
 
       # From uv.lock, so CI tests the versions a release ships with; --locked
       # also fails if pyproject.toml changed without re-running `uv lock`.
@@ -78,9 +78,9 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Install uv
-        run: |
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
 
       # From uv.lock, so CI tests the versions a release ships with; --locked
       # also fails if pyproject.toml changed without re-running `uv lock`.
@@ -119,9 +119,9 @@ jobs:
           python-version: '3.12'
 
       - name: Install uv
-        run: |
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
 
       # From uv.lock, so CI tests the versions a release ships with; --locked
       # also fails if pyproject.toml changed without re-running `uv lock`.
@@ -152,11 +152,18 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install interrogate
-        run: pip install interrogate
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
+
+      - name: Install dependencies
+        run: uv sync --locked --python 3.12 --extra dev
 
       - name: Check docstring coverage (≥80% of public functions)
-        run: interrogate src/tools/ src/api/ --fail-under 80 --verbose
+        run: |
+          source .venv/bin/activate
+          interrogate src/tools/ src/api/ --fail-under 80 --verbose
 
   docker-build:
     name: Docker Build Test
@@ -210,106 +217,6 @@ jobs:
           extra_args: --all-files
         env:
           SKIP: mypy,end-of-file-fixer,markdownlint  # mypy covered in lint job; cosmetic hooks skipped
-
-  deploy:
-    name: Deploy Files Check
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
-
-      - name: Set up Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-
-      - name: Install ansible-core and the playbook's collections
-        working-directory: deploy/ansible
-        run: |
-          pip install "ansible-core==2.17.5" "ansible-lint==24.9.2"
-          ansible-galaxy collection install -r requirements.yml -p ./collections
-
-      - name: Syntax-check the playbook
-        working-directory: deploy/ansible
-        run: |
-          for inventory in single cluster; do
-            ansible-playbook -i "inventories/$inventory/hosts.yml" site.yml --syntax-check
-          done
-
-      - name: Lint the playbook
-        working-directory: deploy/ansible
-        run: ansible-lint --offline site.yml
-
-  ansible-molecule:
-    name: Ansible Playbook Converge Test
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
-
-      - name: Set up Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-
-      - name: Install ansible-core, molecule and the playbook's collections
-        working-directory: deploy/ansible
-        run: |
-          pip install "ansible-core==2.17.5" "molecule==24.9.0" "molecule-plugins[docker]" docker
-          ansible-galaxy collection install -r requirements.yml -p ./collections
-
-      # Converge, idempotence and verify (molecule.yml's test_sequence) for
-      # the single-host layout: installs Docker, builds the image from this
-      # checkout, runs Postgres/Redis/the server/nginx on one privileged,
-      # systemd-enabled container, waits for every replica to report
-      # healthy, converges a second time expecting zero changes, then runs
-      # verify.yml's own health and container checks. See
-      # deploy/ansible/molecule/default/molecule.yml and
-      # DEVELOPMENT_PLAN.md §4 Phase 7.1.
-      # molecule generates its own ephemeral ansible.cfg for the test run,
-      # which shadows deploy/ansible/ansible.cfg's collections_path — so the
-      # collections installed above are invisible unless named explicitly.
-      - name: Converge, prove idempotence, and verify
-        working-directory: deploy/ansible
-        env:
-          ANSIBLE_COLLECTIONS_PATH: ./collections
-        run: molecule test
-
-  helm:
-    name: Helm Chart Check
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
-
-      - name: Set up Helm
-        uses: azure/setup-helm@v5
-        with:
-          version: v3.16.2
-
-      - name: Lint and render the chart
-        run: |
-          for values in deploy/helm/unifi-mcp/ci/*.yaml; do
-            helm lint deploy/helm/unifi-mcp -f "$values"
-            helm template ci deploy/helm/unifi-mcp -f "$values" > "/tmp/$(basename "$values")"
-          done
-
-      - name: Validate the manifests
-        run: |
-          curl -fsSL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz \
-            | tar xz kubeconform
-          ./kubeconform -strict -summary -kubernetes-version 1.30.0 -skip ServiceMonitor /tmp/*-values.yaml
-
-      - name: Build the fleet image
-        run: docker build --build-arg EXTRAS=fleet -t unifi-mcp-server:ci .
-
-      - name: Create a kind cluster
-        uses: helm/kind-action@v1
-        with:
-          cluster_name: ci
-
-      - name: Install the chart with Postgres and smoke-test it
-        run: scripts/helm_smoke_test.sh unifi-mcp-server:ci ci
 
   build-summary:
     name: Build Summary

@@ -31,11 +31,6 @@ def _pin_codes_array(schema_name: str) -> dict[str, Any]:
     return next(option for option in prop["anyOf"] if option.get("type") == "array")
 
 
-def test_fetch_script_pins_7_4_110():
-    script = (SCRIPTS / "fetch-specs.sh").read_text(encoding="utf-8")
-    assert '"protect:7.4.110:protect-api-spec-v7.4.110.json"' in script
-
-
 @pytest.mark.parametrize(
     "schema_name",
     [

@@ -166,7 +166,7 @@ does not notice an in-place image change under a reused tag with
 
 ## Tests
 
-CI lints and renders the chart with each file in `ci/`, validates the
+Upstream's CI lints and renders the chart with each file in `ci/`, validates the
 output with kubeconform, and runs `scripts/helm_smoke_test.sh` on a kind
 cluster. That test installs the chart in fleet mode against a throwaway
 Postgres, checks `/healthz`, checks that `/mcp` refuses requests without a

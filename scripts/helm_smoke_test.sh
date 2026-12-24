@@ -54,7 +54,7 @@ spec:
     spec:
       containers:
         - name: postgres
-          image: postgres:16-alpine
+          image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
           env:
             - {name: POSTGRES_DB, value: unifi_mcp}
             - {name: POSTGRES_USER, value: unifi_mcp}
