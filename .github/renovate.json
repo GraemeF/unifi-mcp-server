@@ -6,7 +6,8 @@
   "minimumReleaseAge": "3 days",
   "internalChecksFilter": "strict",
   "lockFileMaintenance": {
-    "description": "Renovate's minimum release age does not reach a lock refresh, so exclude-newer in pyproject.toml holds uv.lock to the same wait.",
-    "enabled": true
+    "description": "A lock refresh carries no release timestamp, so Renovate's own minimum release age would hold it for ever. exclude-newer in pyproject.toml holds uv.lock to the same wait.",
+    "enabled": true,
+    "minimumReleaseAge": null
   }
 }
