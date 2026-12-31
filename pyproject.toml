@@ -1,6 +1,6 @@
 [project]
 name = "unifi-mcp-server"
-version = "0.14.0"
+version = "0.16.0"
 description = "A Model Context Protocol (MCP) server for UniFi Network API"
 authors = [
     {name = "enuno", email = "noreply@github.com"}
@@ -24,6 +24,7 @@ classifiers = [
 dependencies = [
     "fastmcp>=3.1.0,<4",
     "httpx>=0.28.1",
+    "jsonschema>=4.18",
     "pydantic>=2.12.5",
     "pydantic-settings>=2.0.0",
     "PyYAML>=6.0",

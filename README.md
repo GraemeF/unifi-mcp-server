@@ -23,7 +23,12 @@
 
 An MCP server that exposes UniFi Network, UniFi Protect and the UniFi cloud APIs (Site Manager, Mobility, InnerSpace, Carrier Fabric) as MCP tools, so AI agents can read and change UniFi infrastructure through one standard interface. It runs against one controller or, in fleet mode, many.
 
-**Current release: 0.14.0.** See [CHANGELOG.md](CHANGELOG.md) for what changed.
+**Current release: 0.16.0.** See the [release notes](CHANGELOG.md#0160---2026-12-27).
+
+Clients can now [search for tools on demand](#tool-profiles-and-safety-controls)
+with `UNIFI_TOOL_MODE=discovery`. Direct listing remains the default.
+Discovery and A2A validate arguments against each tool’s schema. This release
+also restores missing CPU, memory and live access point radio readings.
 
   [![UniFi MCP Server MCP server – quality and maintenance score on Glama](https://glama.ai/mcp/servers/enuno/unifi-mcp-server/badges/card.svg)](https://glama.ai/mcp/servers/enuno/unifi-mcp-server)
 
@@ -48,7 +53,7 @@ The live tool registry exposes the local tools from the modules selected in `src
 - **Devices:** inventory, adoption, restart, locate, upgrade, radio settings, port profiles and per-port overrides, switching and stacks, topology export (JSON, GraphML, DOT), diagnostics, WiFi channel planning.
 - **Security:** legacy firewall rules and groups, zone-based firewall (zones, policies, zone matrix), ACL rules, traffic matching lists, port forwarding, VPN and site-to-site VPN, content filtering, RADIUS and the guest portal.
 - **Protect:** cameras, NVRs, views, events, sensors, lights, chimes, sirens, relays, speakers, alarm hubs and the alarm manager.
-- **Cloud:** Site Manager (hosts, sites, cross-site statistics), the connector proxy, Mobility workspaces and devices, InnerSpace floor plans and inventory, Carrier Fabric subscribers and service plans.
+- **Cloud:** Site Manager (hosts, sites, cross-site statistics), the connector proxy, Mobility workspaces and devices, [InnerSpace site filters and 2D/3D project views](API.md#innerspace-query-inputs), Carrier Fabric subscribers and service plans.
 - **Operations:** sites, backups (create, schedule, download, restore), events, multi-site aggregation, device migration between sites, console NetFlow export configuration, and gateway packet capture.
 - **Fleet mode** (optional, with Postgres and Redis): many controllers behind one server, a controller registry with encrypted credentials, server-issued tokens with roles, a shared read cache, several replicas and background workers, and `fleet_*` tools that read across controllers. See [MULTI_CONTROLLER.md](MULTI_CONTROLLER.md) and [docs/FLEET_SCALING_PLAN.md](docs/FLEET_SCALING_PLAN.md).
 - **Native prompts:** eight parameterised UniFi operational workflows (health check, client connectivity, WiFi performance, device investigation, firewall review, change planning, Protect health, fleet summary) exposed through the standard `prompts/list` and `prompts/get` operations. See [docs/PROMPTS.md](docs/PROMPTS.md).
@@ -159,6 +164,7 @@ Keep `-i` and do not add `-d`: the client talks to the server over the container
 | `UNIFI_LOCAL_TLS_SERVER_NAME` | Name the console's certificate is checked against, when it is not `UNIFI_LOCAL_HOST`: `unifi.local` for UniFi OS's own certificate | — |
 | `UNIFI_DEFAULT_SITE` | Site used when a tool call names none | `default` |
 | `UNIFI_SITE_MANAGER_ENABLED` | Enable the cloud tools (Site Manager, Mobility, InnerSpace, Carrier) | `false` |
+| `UNIFI_TOOL_MODE` | Advertise individual tools (`direct`) or search and call (`discovery`) | direct |
 | `UNIFI_PROFILE` | Register only one group of tools ([profiles](#tool-profiles-and-safety-controls)) | all |
 | `UNIFI_READ_ONLY` / `UNIFI_DRY_RUN` | Read-only or preview-only server | `false` |
 | `DEBUG` | Registers `debug_api_request` (raw GET/DELETE, destructive tier, removed by read-only). Leave unset in production | unset |
@@ -272,6 +278,16 @@ If the agent doesn't pick a skill up, name it ("use the unifi-security skill"). 
 | `minimal` | 19 | Sites, clients, devices |
 
 Counts include the four fleet tools every profile gets. An unknown profile logs a warning and loads everything.
+
+**Discovery (opt-in).** Set `UNIFI_TOOL_MODE=discovery` and restart the server to load schemas on demand. The default, `direct`, still advertises each registered tool. The profile, API mode, read-only and dry-run settings filter the catalog before search. Discovery does not widen access or change A2A delegation.
+
+1. Run `search_tools(query="active clients", tier="read")`. Optional `domain` and `tier` filters narrow the ranked results; `limit` defaults to 10.
+2. Run `describe_tool(name="list_active_clients")` for the input schema, annotations and confirmation or preview requirements.
+3. Pass `name` and an `arguments` object to `call_read_tool` for reads or `call_write_tool` for write and destructive operations. Read-only servers omit `call_write_tool`. Fleet administration requires direct mode for MCP calls. `health_check` remains available directly.
+
+Search and describe mark fleet-admin tools with `direct_only: true`. Neither MCP gateway can invoke them. In `describe_tool`, `requires_dry_run` means the schema requires the argument. `dry_run_forced` means `UNIFI_DRY_RUN` enforces a preview even if the argument is optional, omitted or false.
+
+Discovery and A2A check the published argument schema before dispatch. Use JSON numbers and booleans; quoted values are valid only where the schema accepts strings. When auditing is enabled, a wrong gateway or invalid arguments for a known tool produce one denial with the underlying tool, tier, principal and `via=discovery`, without the supplied arguments. To return to individual schemas, set `UNIFI_TOOL_MODE=direct`; A2A validation still applies.
 
 **Safety controls.**
 
@@ -441,6 +457,7 @@ matrix, the validation rules and the manual acceptance steps.
 | [docs/AUDIT_A2A_SKILLS.md](docs/AUDIT_A2A_SKILLS.md) | The A2A and skills audit: what was implemented, what was not, and why |
 | [docs/SKILLS.md](docs/SKILLS.md) | Agent skills, profiles and the CLI wrapper |
 | [docs/UNIFI_API.md](docs/UNIFI_API.md) | The UniFi endpoints behind the tools |
+| [Vendor API references](docs/api-specs/README.md) | Mobility and InnerSpace snapshots, standalone Access reference and coverage plan |
 | [MULTI_CONTROLLER.md](MULTI_CONTROLLER.md) | Fleet mode: controllers, tokens and roles |
 | [METRICS.md](METRICS.md), [WEBHOOK_SETUP.md](WEBHOOK_SETUP.md), [A2A.md](A2A.md) | Metrics, webhooks, the A2A agent endpoints |
 | [NETWORK_PLAYBOOK.md](NETWORK_PLAYBOOK.md), [HARBOR_SETUP.md](HARBOR_SETUP.md) | Operating runbooks |
