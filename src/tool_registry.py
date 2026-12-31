@@ -16,10 +16,12 @@ import functools
 import inspect
 import time
 import types
-from typing import Annotated, Any, cast
+from contextvars import ContextVar
+from typing import Annotated, Any, Literal, cast
 
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_context
+from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from .access import ROLES, PermissionDeniedError, Role, Tier, current_principal, request_principal
@@ -36,7 +38,7 @@ from .utils.validators import coerce_bool
 
 #: Type of the ``fresh`` argument cached read tools gain.
 FreshArg = Annotated[
-    bool,
+    bool | Literal["true", "false", "yes", "no", "1", "0"],
     Field(description="Skip cached results and read from the controller (refreshes the cache)."),
 ]
 
@@ -56,6 +58,24 @@ ControllerArg = Annotated[
 #: A tool declared with ``@read_tool`` that takes either is refused at
 #: registration: the declaration and the signature disagree.
 _MUTATION_MARKERS = ("confirm", "dry_run")
+
+# @read_tool only promises not to mutate the controller. MCP clients may
+# also skip approval for local effects, arbitrary routes or subscriptions.
+_UNHINTED_READS = frozenset(
+    {
+        "download_backup",  # Can create directories and write a local file.
+        "connector_network_get",  # Caller chooses the upstream path.
+        "connector_protect_get",
+        # Protect subscription endpoints, including compatibility aliases.
+        "list_protect_device_updates",
+        "get_protect_device_updates",
+        "get_protect_subscribe_devices",
+        "list_protect_events",
+        "get_protect_event_messages",
+        "get_protect_subscribe_events",
+        "list_protect_model_updates",
+    }
+)
 
 
 #: Mutating tools whose name starts with one of these are always destructive,
@@ -115,6 +135,9 @@ DESTRUCTIVE_TOOLS = frozenset(
 #: from tool names.
 TOOL_TIERS: dict[str, Tier] = {}
 
+# Request-local provenance, never accepted as a public tool argument.
+discovery_call: ContextVar[bool] = ContextVar("discovery_call", default=False)
+
 
 def tool_tier(fn: Any) -> Tier:
     """Return the risk tier of tool *fn*.
@@ -161,6 +184,28 @@ def _request_ids() -> tuple[str | None, str | None]:
     except RuntimeError:
         # A context without a session: the ids are simply not available.
         return None, None
+
+
+async def audit_discovery_denial(settings: Settings, name: str, tier: str, reason: str) -> None:
+    """Record a refusal before wrapper entry, without unvalidated arguments."""
+    audit = _audit_logger_for(settings)
+    if audit is None:
+        return
+    principal = request_principal(settings.stdio_role)
+    session_id, request_id = _request_ids()
+    await audit.alog_event(
+        "denied",
+        operation=name,
+        tool=name,
+        tier=tier,
+        via="discovery",
+        principal=principal.audit_view(),
+        user=principal.id,
+        session_id=session_id,
+        request_id=request_id,
+        result="denied",
+        error=reason,
+    )
 
 
 def is_mutating_tool(fn: Any) -> bool:
@@ -356,6 +401,8 @@ def _make_tool_wrapper(
                     "request_id": request_id,
                     "parameters": arguments,
                 }
+                if discovery_call.get():
+                    context["via"] = "discovery"
 
             async def record_denied(error: Exception, target: str | None) -> None:
                 if audit is not None:
@@ -659,8 +706,18 @@ def register_module_tools(
             # same public tool name.
             continue
 
-        mcp.tool()(tool_fn)
-        TOOL_TIERS[name] = tool_tier(obj)
+        tier = tool_tier(obj)
+        # Advisory only. The wrapper exposes fresh when callers can force a
+        # shared cache refresh; annotations cannot vary by argument value.
+        annotations = None
+        if (
+            tier == "read"
+            and name not in _UNHINTED_READS
+            and "fresh" not in inspect.signature(tool_fn).parameters
+        ):
+            annotations = ToolAnnotations(readOnlyHint=True)
+        mcp.tool(annotations=annotations)(tool_fn)
+        TOOL_TIERS[name] = tier
         registered_names.add(name)
         METRICS.note_tool_registered()
         registered.append(name)

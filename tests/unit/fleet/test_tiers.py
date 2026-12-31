@@ -52,6 +52,7 @@ RISKY_WORDS = (
 #: ``write``: each entry needs a reason.
 RISKY_NAME_EXEMPTIONS = {
     "unblock_client": "restores access rather than removing it",
+    "goto_protect_camera_preset": "moves a PTZ camera to a saved preset; 'reset' only matches inside 'preset'",
 }
 
 
@@ -154,7 +155,7 @@ def test_registration_records_tiers():
     from src.tools import backups
 
     class _FakeMCP:
-        def tool(self):
+        def tool(self, *, annotations=None):
             return lambda fn: fn
 
     settings = type("S", (), {"read_only": False, "dry_run": False})()

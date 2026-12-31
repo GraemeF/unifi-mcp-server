@@ -3918,8 +3918,9 @@ dedicated `protect` profile.
 | Live views | `/proxy/protect/integration/v1/liveviews`, `/proxy/protect/integration/v1/liveviews/{id}` | `list_protect_live_views`, `get_protect_live_view`, `create_protect_live_view`, `update_protect_live_view` | Implemented |
 | Events | `/proxy/protect/integration/v1/subscribe/events` | `list_protect_events`, `get_protect_subscribe_events`, `get_protect_event_messages` | Read-only event feed |
 | Alarm webhooks | `/proxy/protect/integration/v1/alarm-manager/webhook/{id}` | `send_protect_alarm_webhook` | Implemented |
+| PTZ control | `/proxy/protect/integration/v1/cameras/{id}/ptz/goto/{slot}`, `/proxy/protect/integration/v1/cameras/{id}/ptz/patrol/start/{slot}`, `/proxy/protect/integration/v1/cameras/{id}/ptz/patrol/stop` | `goto_protect_camera_preset`, `start_protect_camera_patrol`, `stop_protect_camera_patrol` | Implemented (live-verified, Protect 7.4.114) |
 
-Snapshot helpers, media streams, talkback, and PTZ endpoints are still planned and should not be treated as live MCP tools yet.
+Snapshot helpers, media streams, and talkback are still planned and should not be treated as live MCP tools yet. PTZ preset and patrol control is now exposed through `goto_protect_camera_preset`, `start_protect_camera_patrol` and `stop_protect_camera_patrol`. The API numbers presets and patrols from `0` while the Protect app numbers them from `1`, so API slot `0` is the app's "Preset 1" / "Patrol 1"; `goto` slot `-1` is the home position.
 
 ### Connector - POST
 
@@ -4616,6 +4617,8 @@ All proxy through the Cloud Connector under `/v1/connector/consoles/{consoleId}/
 
 ### Phase 6 — Mobility, InnerSpace, Carrier Fabric (implemented 2026-09-27)
 
+See the [vendor references](api-specs/README.md) and [operation matrix](../DEVELOPMENT_PLAN.md#2026-12-24-product-coverage) for source coverage, pending InnerSpace parameters and the separate, not yet implemented standalone Access API.
+
 > Verified against the canonical spec snapshots `scripts/mobility-api-spec-v1.0.0.json`,
 > `scripts/innerspace-api-spec-v1.3.23.json`, and `scripts/carrier-fabric-api-spec-v1.0.0.json`.
 > All 25 operations implemented. **Mock-tested only — verify against live Ubiquiti cloud
@@ -4640,6 +4643,8 @@ Site Manager (tools reuse `SiteManagerClient`; require `UNIFI_SITE_MANAGER_ENABL
 **InnerSpace v1.3.23 (6, read-only)** — Cloud Connector proxy
 (`/v1/connector/consoles/{consoleId}/proxy/innerspace/integration/...`), `console_id`
 parameter per tool (from `list_hosts`), no writes:
+
+All four list tools accept optional `site_id` (query `siteId`). Project accepts optional `mode` (`3D` or `2D`). Unset parameters are omitted; the API defaults to `3D`.
 
 - `GET v1/access_points` → `list_innerspace_access_points`
 - `GET v1/floor_plans` → `list_innerspace_floor_plans`
